@@ -124,6 +124,14 @@ list(FILTER GD_GAME_SRC EXCLUDE REGEX "/src/(dk|PlayerNet)\\.cpp$")
 # 外部 exe 更新与 openh264 桥：移动端不接
 list(FILTER GD_GAME_SRC EXCLUDE REGEX "/src/(h264|openh_bridge)/")
 
+# 纯 C 源码：上面只 glob 了 .cpp，这两个得点名加（与 Android.mk 完全一致）
+#   src/core/tweetnacl.c → Ed25519 验签，GameData.cpp 在用
+#   src/sqlite3.c        → SQLite amalgamation，SQLiteDB.cpp 在用
+# 漏掉它们的后果是链接期 undefined symbol: crypto_sign_open / sqlite3_open_v2
+list(APPEND GD_GAME_SRC
+    "${GD_ROOT}/src/core/tweetnacl.c"
+    "${GD_ROOT}/src/sqlite3.c")
+
 # 平台层：posix 主体 + 三个垫片（安卓/iOS 共用）+ iOS 入口胶水
 set(GD_PLAT_SRC
     "${GD_ROOT}/platform/platform_posix.cpp"
@@ -161,7 +169,9 @@ endforeach()
 # -----------------------------------------------------------------------------
 target_compile_definitions(gdxy2 PRIVATE
     GDXY2_ANDROID=1
-    GDXY2_IOS=1)
+    GDXY2_IOS=1
+    # 版本串跟 Android.mk 保持一致（服务端 apk_version.txt 比对用；iOS 不走 APK 热更）
+    GDXY2_APP_VERSION="1.0.1")
 
 # 与安卓一致：整个工程不抛异常、不开 RTTI
 target_compile_options(gdxy2 PRIVATE -fno-exceptions -fno-rtti)
