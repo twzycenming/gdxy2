@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh_CN</string>
+
+	<key>CFBundleExecutable</key>
+	<string>gdxy2</string>
+
+	<key>CFBundleIdentifier</key>
+	<string>com.GGELUA.game</string>
+
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+
+	<key>CFBundleName</key>
+	<string>gdxy2</string>
+
+	<!-- 手机桌面上显示的名字 -->
+	<key>CFBundleDisplayName</key>
+	<string>西游2单机版</string>
+
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+
+	<key>CFBundleVersion</key>
+	<string>1</string>
+
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+
+	<key>MinimumOSVersion</key>
+	<string>15.0</string>
+
+	<!-- 桌面图标：AppIcon 目录下的 png 会被 CMake 拷进 .app 根目录 -->
+	<key>CFBundleIconFiles</key>
+	<array>
+		<string>Icon-60</string>
+		<string>Icon-76</string>
+		<string>Icon-83.5</string>
+		<string>Icon-1024</string>
+	</array>
+	<key>CFBundleIconFile</key>
+	<string>Icon-60</string>
+	<key>CFBundleIcons</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array>
+				<string>Icon-60</string>
+				<string>Icon-76</string>
+				<string>Icon-83.5</string>
+			</array>
+			<key>CFBundleIconName</key>
+			<string>Icon-60</string>
+		</dict>
+	</dict>
+
+	<!-- 横屏全屏，和 PC/安卓的画布方向一致 -->
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+
+	<key>UIRequiresFullScreen</key>
+	<true/>
+
+	<key>UIStatusBarHidden</key>
+	<true/>
+	<key>UIViewControllerBasedStatusBarAppearance</key>
+	<false/>
+
+	<!-- 关闭启动图缓存差异，黑屏由游戏自己画 -->
+	<key>UILaunchStoryboardName</key>
+	<string></string>
+
+	<key>NSHighResolutionCapable</key>
+	<true/>
+
+	<key>UIRequiredDeviceCapabilities</key>
+	<array>
+		<string>arm64</string>
+	</array>
+
+	<!-- 让爱思助手/文件 App 能看到 Documents（存档、debug.txt 都在这） -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+
+	<!-- 局域网/联网：登录服与多开探测都走本地回环，不申请权限，保持无弹窗 -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

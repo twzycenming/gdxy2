@@ -1,0 +1,111 @@
+# =============================================================================
+#  iOS 编译（GitHub Actions）—— 没有 Mac 时的免费出包路径
+#
+#  用法：
+#    1. 把 gdxy2 源码推到 GitHub（assets 不要推，2GB 推不上去也没必要）
+#    2. 仓库 Settings → Actions 里允许 workflow
+#    3. Actions → iOS Build → Run workflow
+#    4. 跑完在该次运行页底部下载 artifact（gdxy2-ios）
+#
+#  产物里有两个东西：
+#    · gdxy2.app/          未签名的 iOS 应用包（不含 assets）
+#    · gdxy2-nolib.ipa     同上，打成 ipa 形式（不含 assets）
+#
+#  拿到 Windows 上后：
+#    把 gdxy2.app 放到 D:\c++\gdxy2\ios\build-ios\Release-iphoneos\ 下，
+#    双击 打包iOS.bat —— 它会塞 assets 并重新打成完整 ipa。
+#
+#  免费额度：私有仓库每月 2000 分钟，macOS runner 按 10 倍计费，
+#  等于每月约 200 分钟实际编译时间；公开仓库不限。首次编译（含下依赖）约
+#  15-20 分钟，之后靠缓存约 5-8 分钟，一个月能出 10 次以上。
+# =============================================================================
+name: iOS Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - 'main.cpp'
+      - 'src/**'
+      - 'include/**'
+      - 'platform/**'
+      - 'ios/**'
+      - '.github/workflows/ios.yml'
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # macos-14 = Apple Silicon（M1），自带 Xcode 15.x，支持 iOS 15 部署目标
+    runs-on: macos-14
+    timeout-minutes: 90
+
+    steps:
+      - name: 拉源码（排除 assets）
+        uses: actions/checkout@v4
+        with:
+          # assets 约 2GB，不进仓库，也就不拉下来
+          sparse-checkout: |
+            /*
+            !/assets
+          sparse-checkout-cone-mode: false
+
+      - name: 缓存依赖源码（SDL / freetype / zlib）
+        uses: actions/cache@v4
+        with:
+          path: ios/build-ios/_deps
+          key: ios-deps-${{ runner.os }}-${{ hashFiles('ios/CMakeLists.txt') }}
+          restore-keys: |
+            ios-deps-${{ runner.os }}-
+
+      - name: 准备 cmake
+        run: |
+          command -v cmake >/dev/null 2>&1 || brew install cmake
+          cmake --version
+          xcodebuild -version
+
+      - name: CMake 配置
+        run: |
+          cmake -S ios -B ios/build-ios -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO
+
+      - name: 编译
+        run: |
+          cmake --build ios/build-ios --config Release -- -sdk iphoneos -quiet
+
+      - name: 校验产物
+        run: |
+          APP=ios/build-ios/Release-iphoneos/gdxy2.app
+          test -d "$APP" || { echo "没找到 gdxy2.app"; exit 1; }
+          ls -la "$APP"
+          file "$APP/gdxy2"
+          echo "--- 部署目标 ---"
+          otool -l "$APP/gdxy2" | grep -A4 LC_BUILD_VERSION | head -12
+          echo "--- 架构 ---"
+          lipo -info "$APP/gdxy2"
+
+      - name: 打一个不含资源的 ipa
+        run: |
+          APP=ios/build-ios/Release-iphoneos/gdxy2.app
+          rm -rf out && mkdir -p out/Payload
+          ditto "$APP" out/Payload/gdxy2.app
+          rm -rf out/Payload/gdxy2.app/_CodeSignature
+          rm -f ios/gdxy2-nolib.ipa
+          ditto -c -k --sequesterRsrc --keepParent out/Payload ios/gdxy2-nolib.ipa
+          ls -lh ios/gdxy2-nolib.ipa
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: gdxy2-ios
+          path: |
+            ios/build-ios/Release-iphoneos/gdxy2.app
+            ios/gdxy2-nolib.ipa
+          retention-days: 7
+          if-no-files-found: error

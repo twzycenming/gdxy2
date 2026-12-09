@@ -1,0 +1,10 @@
+// Resource script: embeds assets/loge.ico into was_test.exe's PE resources.
+// Windows Task Manager / Explorer / taskbar fall back to the exe's
+// RT_GROUP_ICON when a window has no WM_SETICON icon, so the icon must be
+// compiled in. The .ico holds 5 frames (48/32/16/256/128); windres keeps
+// them all inside one RT_GROUP_ICON.
+// Keep this file pure ASCII + LF.
+
+#define IDI_APPICON 1
+
+IDI_APPICON ICON "assets/loge.ico"

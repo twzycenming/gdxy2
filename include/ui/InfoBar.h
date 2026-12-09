@@ -1,0 +1,72 @@
+#pragma once
+// ============================================================================
+//  InfoBar.h -- lua 界面\界面\信息栏.lua 的 C++ 实现
+//  位置：屏幕左上角 (0,0)，底图 gires2/0xCA7D8BEC.tcp 139x53
+//
+//  lua 按钮：
+//    当前地图 (108,25)  -> 窗口层:打开小地图当前()
+//    世界地图 (112,13)  -> 窗口层:打开世界地图()
+//    多宝商城 (140, 0)  -> 窗口层:打开多宝阁()
+//    助战     (21, 41)  -> 快速加入队伍
+//    伙伴     ( 1, 41)  -> 窗口层:打开伙伴()
+//  快捷键/信息键是静态图标（lua 没有 左键弹起）。
+// ============================================================================
+
+#include <SDL2/SDL.h>
+#include <functional>
+#include <string>
+
+#include "res/Was.h"
+#include "ui/WasButton.h"
+
+class InfoBar
+{
+public:
+    InfoBar();
+    ~InfoBar() = default;
+
+    bool Init(SDL_Renderer* renderer, int screenW, int screenH);
+    void SetScreenSize(int w, int h);
+
+    // 每帧由 main 同步：地图号 / 地图名 / 玩家格 X / 玩家 lua 底边格 Y
+    void SetWorld(int mapId, const std::string& mapName, int tileX, int luaTileY);
+
+    void Update();
+    void Render();
+    // 悬停提示：lua 置提示的 提示控件 在 鼠标层 之上；由 main 在自绘指针之后调用
+    void RenderTip();
+
+    bool HandleEvent(const SDL_Event& e);
+    bool HoverAny(int mx, int my) const;
+
+    // 按钮回调（由 main 绑定到具体窗口）
+    std::function<void()> OnOpenMiniMap;
+    std::function<void()> OnOpenWorldMap;
+    std::function<void()> OnOpenMall;
+    std::function<void()> OnOpenAssist;
+    std::function<void()> OnOpenPartner;
+
+private:
+    void DrawStaticIcons();
+    void DrawText();
+    void DrawSmallButtonLabel(const WasButton& btn, const std::string& text);
+
+private:
+    SDL_Renderer* r_ = nullptr;
+    int screenW_ = 0, screenH_ = 0;
+
+    Was bg_;
+    Was shortcutIcon_;
+    Was infoIcon_;
+
+    WasButton mapBtn_;
+    WasButton worldBtn_;
+    WasButton mallBtn_;
+    WasButton assistBtn_;
+    WasButton partnerBtn_;
+
+    int mapId_ = 0;
+    std::string mapName_;
+    int tileX_ = 0;
+    int tileY_ = 0;
+};

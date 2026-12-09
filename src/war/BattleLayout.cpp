@@ -1,0 +1,96 @@
+#include "war/BattleLayout.h"
+#include "core/MapUtil.hpp"   // LerpPoint
+#include <cmath>
+
+// C1 拆分：原 main.cpp 第 3482~3550 行逐字搬出。
+// 布局表是「窗口半宽」档位（320 / 400 / 512 / 683），运行时取最近两档插值。
+
+namespace {
+
+static const BattleLayout LAY320 = {{
+    {145,260},{170,185},{120,335},{195,110},{ 95,410},
+    {225,270},{250,195},{200,345},{275,120},{175,420} },{
+    {485,280},{510,205},{460,355},{535,130},{435,430},
+    {405,260},{430,185},{380,335},{455,110},{355,410} }};
+
+static const BattleLayout LAY400 = {{
+    {172,320},{217,230},{127,410},{262,140},{100,500},
+    {272,340},{317,250},{227,430},{362,170},{200,520} },{
+    {621,370},{666,295},{577,445},{530,520},{712,220},
+    {521,330},{566,255},{477,405},{430,480},{612,180} }};
+
+static const BattleLayout LAY512 = {{
+    {245,380},{280,280},{210,480},{315,180},{175,580},
+    {355,410},{390,310},{320,510},{425,210},{285,610} },{
+    {795,460},{830,360},{760,560},{865,260},{725,660},
+    {695,430},{730,330},{660,530},{765,230},{625,630} }};
+
+static const BattleLayout LAY683 = {{
+    {345,380},{380,280},{310,480},{415,180},{275,580},
+    {455,410},{490,310},{420,510},{525,210},{385,610} },{
+    {895,460},{930,360},{860,560},{965,260},{825,660},
+    {795,430},{830,330},{760,530},{865,230},{725,630} }};
+}  // namespace
+
+// lua 战斗\位置.lua:
+//   t[5] = t[4] + (40,-30)  —— 我方孩子 21..25，跟 1..5 同序
+//   t[6] = t[1] + (-40,-30)，但取的是 t[1] 的 [3,2,4,5,1] 序
+//   屏幕 800×600 时上面的 40 / 30 就是像素；其他宽度按 screenW/800 等比。
+static void FillChildAnchors(BattleLayout& out, int screenW)
+{
+    const float s = (screenW > 0) ? (screenW / 800.0f) : 1.0f;
+    const int dx = (int)std::lround(40.0f * s);
+    const int dy = (int)std::lround(30.0f * s);
+    for (int i = 0; i < 5; ++i) {
+        out.ally[10 + i]  = { out.ally[i].x + dx, out.ally[i].y - dy };
+    }
+    // 26..30 = t[6][3,2,4,5,1]，对应 t[1] 的 0,2,1,3,4 号（t[1] 自身是 3,4,2,5,1 序）
+    static const int kEnemyMap[5] = { 0, 2, 1, 3, 4 };
+    for (int i = 0; i < 5; ++i) {
+        const SDL_Point& b = out.enemy[kEnemyMap[i]];
+        out.enemy[10 + i] = { b.x - dx, b.y - dy };
+    }
+}
+
+void ComputeBattleLayout(int screenW, BattleLayout& out)
+{
+    float w2 = screenW / 2.0f;
+    out.scale = w2 / 683.0f;
+    struct Anchor { float w2; const BattleLayout* lay; };
+    static const Anchor anchors[] = {
+        { 320.0f, &LAY320 },
+        { 400.0f, &LAY400 },
+        { 512.0f, &LAY512 },
+        { 683.0f, &LAY683 },
+    };
+    constexpr int N = 4;
+    if (w2 <= anchors[0].w2) {
+        float s = w2 / anchors[0].w2;
+        for (int i = 0; i < 10; ++i) {
+            out.enemy[i] = { (int)(LAY320.enemy[i].x * s), (int)(LAY320.enemy[i].y * s) };
+            out.ally [i] = { (int)(LAY320.ally [i].x * s), (int)(LAY320.ally [i].y * s) };
+        }
+        FillChildAnchors(out, screenW);
+        return;
+    }
+    if (w2 >= anchors[N - 1].w2) {
+        float s = w2 / anchors[N - 1].w2;
+        for (int i = 0; i < 10; ++i) {
+            out.enemy[i] = { (int)(LAY683.enemy[i].x * s), (int)(LAY683.enemy[i].y * s) };
+            out.ally [i] = { (int)(LAY683.ally [i].x * s), (int)(LAY683.ally [i].y * s) };
+        }
+        FillChildAnchors(out, screenW);
+        return;
+    }
+    for (int k = 0; k < N - 1; ++k) {
+        if (w2 >= anchors[k].w2 && w2 <= anchors[k + 1].w2) {
+            float t = (w2 - anchors[k].w2) / (anchors[k + 1].w2 - anchors[k].w2);
+            for (int i = 0; i < 10; ++i) {
+                out.enemy[i] = LerpPoint(anchors[k].lay->enemy[i], anchors[k + 1].lay->enemy[i], t);
+                out.ally [i] = LerpPoint(anchors[k].lay->ally [i], anchors[k + 1].lay->ally [i], t);
+            }
+            FillChildAnchors(out, screenW);
+            return;
+        }
+    }
+}

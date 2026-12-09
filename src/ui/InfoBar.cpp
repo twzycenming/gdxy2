@@ -1,0 +1,218 @@
+#include "InfoBar.h"
+#include "InputScale.h"
+
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#include "core/utils.hpp"
+#include "res/Image.h"
+#include "ui/TextRender.h"
+#include "ui/UiDraw.h"
+
+namespace
+{
+bool ReadLoose(const char* rel, std::vector<uint8_t>& out)
+{
+    std::ifstream in(ResDataPathGbk(rel).c_str(), std::ios::binary);
+    if (!in) return false;
+    out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return !out.empty();
+}
+
+bool LoadWas(SDL_Renderer* r, const char* rel, Was& out, const char* tag)
+{
+    std::vector<uint8_t> bytes;
+    if (!ReadLoose(rel, bytes))
+    {
+        Log("[INFOBAR] 素材缺失: %s（%s）\n", rel, tag);
+        return false;
+    }
+    if (!out.LoadFromMemory(r, bytes.data(), bytes.size()))
+    {
+        Log("[INFOBAR] 素材解析失败: %s（%s）\n", rel, tag);
+        return false;
+    }
+    return true;
+}
+} // namespace
+
+InfoBar::InfoBar() = default;
+
+bool InfoBar::Init(SDL_Renderer* renderer, int screenW, int screenH)
+{
+    r_ = renderer;
+    screenW_ = screenW;
+    screenH_ = screenH;
+
+    LoadWas(r_, "gires2/0xCA7D8BEC.tcp", bg_, "信息栏底图");
+    LoadWas(r_, "gires2/0x2091E1E4.tcp", shortcutIcon_, "快捷键");
+    LoadWas(r_, "gires2/0xD46E8931.tcp", infoIcon_, "信息键");
+
+    mapBtn_.Init(r_, ResDataPathGbk("gires2/0x2091E1E4.tcp").c_str());
+    worldBtn_.Init(r_, ResDataPathGbk("gires2/0x2091E1E4.tcp").c_str());
+    mallBtn_.Init(r_, ResDataPathGbk("gires4/通用/坐标栏/多宝入口.tcp").c_str());
+    assistBtn_.Init(r_, ResDataPathGbk("gires4/经典红木/元件按钮/小按钮.tcp").c_str());
+    partnerBtn_.Init(r_, ResDataPathGbk("gires4/经典红木/元件按钮/小按钮.tcp").c_str());
+
+    mapBtn_.SetBounds(108, 25, 11, 11);
+    worldBtn_.SetBounds(112, 13, 11, 11);
+    mallBtn_.SetBounds(140, 0, 32, 32);
+    assistBtn_.SetBounds(21, 41, 20, 17);
+    partnerBtn_.SetBounds(1, 41, 20, 17);
+
+    mapBtn_.OnClick = [this]() { if (OnOpenMiniMap) OnOpenMiniMap(); };
+    worldBtn_.OnClick = [this]() { if (OnOpenWorldMap) OnOpenWorldMap(); };
+    mallBtn_.OnClick = [this]() { if (OnOpenMall) OnOpenMall(); };
+    assistBtn_.OnClick = [this]() { if (OnOpenAssist) OnOpenAssist(); };
+    partnerBtn_.OnClick = [this]() { if (OnOpenPartner) OnOpenPartner(); };
+
+    const bool ok = bg_.GetFrame(0) != nullptr;
+    Log("[INFOBAR] 初始化 底图=%d 当前地图=%d 世界地图=%d 商城=%d 助战=%d 伙伴=%d\n",
+        ok ? 1 : 0, mapBtn_.GetRect().w, worldBtn_.GetRect().w,
+        mallBtn_.GetRect().w, assistBtn_.GetRect().w, partnerBtn_.GetRect().w);
+    return ok;
+}
+
+void InfoBar::SetScreenSize(int w, int h)
+{
+    screenW_ = w;
+    screenH_ = h;
+}
+
+void InfoBar::SetWorld(int mapId, const std::string& mapName, int tileX, int luaTileY)
+{
+    mapId_ = mapId;
+    mapName_ = mapName;
+    tileX_ = tileX;
+    tileY_ = luaTileY;
+}
+
+void InfoBar::Update()
+{
+    mapBtn_.Update();
+    worldBtn_.Update();
+    mallBtn_.Update();
+    assistBtn_.Update();
+    partnerBtn_.Update();
+}
+
+void InfoBar::Render()
+{
+    if (!r_) return;
+
+    if (bg_.GetFrame(0))
+        bg_.Render(r_, 0, 0);
+    else
+        UiDraw::Fill(r_, 0, 0, 139, 53, 18, 18, 18, 210);
+
+    DrawText();
+    DrawStaticIcons();
+
+    mapBtn_.Render();
+    worldBtn_.Render();
+    mallBtn_.Render();
+    assistBtn_.Render();
+    partnerBtn_.Render();
+
+    DrawSmallButtonLabel(assistBtn_, "助");
+    DrawSmallButtonLabel(partnerBtn_, "伙");
+}
+
+void InfoBar::DrawText()
+{
+    if (!r_) return;
+
+    TextStyle st;
+    st.size = 14;
+    st.color = SDL_Color{255, 255, 255, 255};
+    st.align = TextAlign::Center;
+    st.shadow = true;
+
+    const std::string name = mapName_.empty() ? "未知" : mapName_;
+    SDL_Rect nameBox = { 38, 6, 66, 16 };
+    TextRender::Get().DrawIn(name, nameBox, st);
+
+    char coord[64];
+    snprintf(coord, sizeof(coord), "%d,%d", tileX_, tileY_);
+    SDL_Rect coordBox = { 38, 24, 66, 18 };
+    TextRender::Get().DrawIn(coord, coordBox, st);
+}
+
+void InfoBar::DrawStaticIcons()
+{
+    if (!r_) return;
+    if (shortcutIcon_.GetFrame(0))
+        shortcutIcon_.Render(r_, 116, 1);
+    if (infoIcon_.GetFrame(0))
+        infoIcon_.Render(r_, 122, 1);
+}
+
+void InfoBar::DrawSmallButtonLabel(const WasButton& btn, const std::string& text)
+{
+    if (!r_) return;
+    const SDL_Rect& rc = btn.GetRect();
+    TextStyle st;
+    st.size = 13;
+    st.color = SDL_Color{187, 165, 75, 255};
+    st.align = TextAlign::Center;
+    st.shadow = true;
+    TextRender::Get().DrawIn(text, rc, st);
+}
+
+void InfoBar::RenderTip()
+{
+    if (!r_) return;
+
+    int mx = 0, my = 0;
+    inputs::Mouse(&mx, &my);
+    if (mx <= 0 && my <= 0) return;
+
+    std::string tip;
+    if (mapBtn_.HitTest(mx, my))       tip = "当前地图";
+    else if (worldBtn_.HitTest(mx, my)) tip = "世界地图";
+    else if (mallBtn_.HitTest(mx, my))  tip = "游戏商城";
+    else if (assistBtn_.HitTest(mx, my)) tip = "召唤账号其他角色";
+    else if (partnerBtn_.HitTest(mx, my)) tip = "邀请伙伴加入";
+    else if (mx >= 116 && mx < 127 && my >= 1 && my < 12) tip = "快捷键";
+    else if (mx >= 122 && mx < 136 && my >= 1 && my < 36) tip = "信息";
+
+    if (tip.empty()) return;
+
+    TextStyle st;
+    st.size = 14;
+    st.color = SDL_Color{255, 245, 210, 255};
+    st.shadow = true;
+    int tw = 0, th = 0;
+    TextRender::Get().Measure(tip, st.size, false, &tw, &th);
+
+    // 横向优先放到鼠标左侧；纵向优先放下方，底部放不下翻到上方
+    const int boxW = tw + 10;
+    const int boxH = th + 10;
+    int x = UiDraw::TipX(mx, boxW, screenW_);
+    int y = UiDraw::TipY(my, boxH, screenH_, true, 8, 18);
+
+    UiDraw::Fill(r_, x, y, boxW, boxH, 0, 0, 0, 200);
+    UiDraw::Frame(r_, x, y, boxW, boxH, 200, 180, 120, 255);
+    TextRender::Get().Draw(tip, x + 5, y + 5, st);
+}
+
+bool InfoBar::HandleEvent(const SDL_Event& e)
+{
+    bool consumed = false;
+    consumed |= mapBtn_.HandleEvent(e);
+    consumed |= worldBtn_.HandleEvent(e);
+    consumed |= mallBtn_.HandleEvent(e);
+    consumed |= assistBtn_.HandleEvent(e);
+    consumed |= partnerBtn_.HandleEvent(e);
+    return consumed;
+}
+
+bool InfoBar::HoverAny(int mx, int my) const
+{
+    return mapBtn_.HitTest(mx, my) || worldBtn_.HitTest(mx, my) ||
+           mallBtn_.HitTest(mx, my) || assistBtn_.HitTest(mx, my) ||
+           partnerBtn_.HitTest(mx, my);
+}

@@ -1,0 +1,597 @@
+#include "ui/SystemWindow.h"
+
+#include "ui/UiDraw.h"
+#include "ui/TextRender.h"
+#include "core/DatabaseInit.hpp"
+#include "core/RoleGrowth.hpp"
+#include "audio/bgm_player.h"
+#include "utils.hpp"
+#include "../../platform/platform.h"   // plat::WindowNativeHandle
+#include "DkLauncher.h"   // JcResizeGameWindow：多开外壳里改分辨率要连外壳一起改
+#include "core/IniConfig.h"   // 分辨率选择写入 gdxy2.ini [Display] Width/Height；多开外壳写 [Launcher] Enable
+#include "ChatBox.h"          // 多开外壳开关切换后的提示（聊天框黄字）
+#include <SDL2/SDL_syswm.h>   // 取游戏窗口的 HWND，交给外壳统一改尺寸
+
+#include <algorithm>
+#include <fstream>
+#include <iterator>
+
+namespace
+{
+
+bool ReadLooseRes(const char* rel, std::vector<uint8_t>& out)
+{
+    std::ifstream in(ResDataPathGbk(rel).c_str(), std::ios::binary);
+    if (!in) return false;
+    out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return !out.empty();
+}
+
+// ---- 设置存取：对齐 lua-Server\对象\角色\界面.lua:456 角色_设置 ----
+const LuaValue* FindSetting(const RoleInfo* role, const std::string& key)
+{
+    if (!role || !role->data.Has("设置")) return nullptr;
+    const auto& t = role->data.AsTable().find("设置")->second;
+    if (t.type != LuaValue::Type::Table) return nullptr;
+    auto it = t.AsTable().find(key);
+    return (it == t.AsTable().end()) ? nullptr : &it->second;
+}
+
+long long GetSettingNum(const RoleInfo* role, const std::string& key, long long def)
+{
+    const LuaValue* v = FindSetting(role, key);
+    if (!v) return def;
+    if (v->type == LuaValue::Type::Number) return v->num;
+    if (v->type == LuaValue::Type::Bool)   return v->b ? 1 : 0;
+    return def;
+}
+
+bool GetSettingBool(const RoleInfo* role, const std::string& key, bool def)
+{
+    const LuaValue* v = FindSetting(role, key);
+    if (!v) return def;
+    if (v->type == LuaValue::Type::Bool)   return v->b;
+    if (v->type == LuaValue::Type::Number) return v->num != 0;
+    return def;
+}
+
+void SetSettingNum(RoleInfo* role, const std::string& key, long long num)
+{
+    if (!role) return;
+    if (!role->data.Has("设置")) role->data.Set("设置", LuaValue::Tab());
+    role->data.AsTable()["设置"].Set(key, LuaValue::Num(num));
+}
+
+void SetSettingBool(RoleInfo* role, const std::string& key, bool b)
+{
+    if (!role) return;
+    if (!role->data.Has("设置")) role->data.Set("设置", LuaValue::Tab());
+    role->data.AsTable()["设置"].Set(key, LuaValue::Bool(b));
+}
+
+// lua 音量口径：bit7=128 表示开启，低 7 位 0..127
+int  VolEnabled(long long v) { return (int)(v & 128); }
+int  VolValue(long long v)   { return (int)(v & 127); }
+
+// 分辨率三档（系统窗内单选，替代原来的底部 3 个 HUD 改大小按钮）
+const int kResolutionW[3] = { 640, 800, 1024 };
+const int kResolutionH[3] = { 480, 600, 600 };
+const char* kResolutionText[3] = { "640x480", "800x600", "1024x600" };
+const int kResolutionX[3] = { 95, 200, 305 };   // 相对系统窗左上角
+
+} // namespace
+
+SystemWindow::SystemWindow() = default;
+
+SystemWindow::~SystemWindow()
+{
+    resChecks_.clear();
+    checks_.clear();
+    closeBtn_.reset();
+    panelWas_.Destroy();
+    knobWas_.Destroy();
+}
+
+bool SystemWindow::Init(SDL_Renderer* r, RoleInfo* role, int screenW, int screenH)
+{
+    r_ = r;
+    role_ = role;
+    screenW_ = screenW;
+    screenH_ = screenH;
+
+    std::vector<uint8_t> buf;
+    if (!ReadLooseRes("gires2/0x22429D80.tcp", buf)) return false;
+    if (!panelWas_.LoadFromMemory(r, buf.data(), buf.size())) return false;
+
+    buf.clear();
+    if (ReadLooseRes("gires/0x94BCD6F0.tcp", buf))
+        knobWas_.LoadFromMemory(r, buf.data(), buf.size());
+
+    // 关闭按钮：gires4/经典红木/窗口底图/关闭按钮.tcp（23x23，3 帧）
+    closeBtn_.reset(new MultiSelectButton());
+    closeBtn_->Init(r, MultiSelectButton::Style::Button,
+                    "gires4/经典红木/窗口底图/关闭按钮.tcp", "", "", 23, 23);
+    closeBtn_->OnClick = [this]() { Close(); };
+
+    // 10 个多选按钮（顺序与 lua 表一致）
+    struct Item { const char* key; int x, y; };
+    static const Item kItems[] = {
+        { "音乐音量",         133, 109 },
+        { "音效音量",         268, 109 },
+        { "切磋开关",         133, 181 },
+        { "消息接收",         133, 215 },
+        { "接受物品",         133, 249 },
+        { "好友开关",         133, 283 },
+        { "接受组队",         133, 316 },
+        { "拒绝陌生人信息",   268, 181 },
+        { "关闭当前聊天框",   268, 249 },
+        { "全屏法术开关",     268, 283 },
+    };
+    checks_.clear();
+    keys_.clear();
+    for (const Item& it : kItems)
+    {
+        std::unique_ptr<MultiSelectButton> b(new MultiSelectButton());
+        if (!b->Init(r, MultiSelectButton::Style::Checkbox, "ui/duoxuank.tcp"))
+            return false;
+        const std::string key = it.key;
+        b->OnToggle = [this, key](bool on) { OnToggleKey(key, on); };
+        checks_.push_back(std::move(b));
+        keys_.push_back(key);
+    }
+
+    BuildResolutionButtons(r);
+    SyncResolutionFromSize(screenW, screenH);
+
+    // 多开外壳开关（第 11 个多选按钮）：
+    //   放在「音效」上方那一行右侧（268, 76）—— 该行左边只有烘焙的「缓存设置」四个字（止于 x≈233），
+    //   右边空着，所以复选框和「多开外壳」标签都不压任何烘焙文字；标签由 Render 自绘。
+    launcherCheck_.reset(new MultiSelectButton());
+    if (!launcherCheck_->Init(r, MultiSelectButton::Style::Checkbox, "ui/duoxuank.tcp"))
+        return false;
+    launcherCheck_->OnToggle = [this](bool on) { OnToggleLauncher(on); };
+
+    const WasFrame* f0 = panelWas_.GetFrame(0);
+    windowX = (screenW > 0 && f0) ? (screenW - f0->width) / 2 : 0;
+    windowY = (screenH > 0 && f0) ? (screenH - f0->height) / 2 : 0;
+
+    Layout();
+    return true;
+}
+
+void SystemWindow::CenterOn(int screenW, int screenH)
+{
+    screenW_ = screenW;
+    screenH_ = screenH;
+    windowX = (screenW - kPanelW) / 2;
+    windowY = (screenH - kPanelH) / 2;
+    SyncResolutionFromSize(screenW, screenH);
+    Layout();
+}
+
+void SystemWindow::Toggle(int screenW, int screenH)
+{
+    if (IsOpen())
+    {
+        Close();
+        return;
+    }
+    CenterOn(screenW, screenH);
+    SyncFromSettings();
+    Open();
+}
+
+void SystemWindow::BuildResolutionButtons(SDL_Renderer* r)
+{
+    resChecks_.clear();
+    for (int i = 0; i < 3; ++i)
+    {
+        std::unique_ptr<MultiSelectButton> b(new MultiSelectButton());
+        if (!b->Init(r, MultiSelectButton::Style::Checkbox, "ui/duoxuank.tcp"))
+            return;
+        b->OnToggle = [this, i](bool on)
+        {
+            // 单选：点已选中的按钮会被 Checkbox 取消，这里立即恢复；
+            // 点未选中的按钮才真正切换。
+            if (!on)
+            {
+                if (resChecks_.size() == 3) resChecks_[i]->SetSelected(true, false);
+                return;
+            }
+            SelectResolution(i, true);
+        };
+        resChecks_.push_back(std::move(b));
+    }
+}
+
+void SystemWindow::SyncResolutionFromSize(int w, int h)
+{
+    if (resChecks_.size() != 3) return;
+
+    // 拖拽改变窗口大小时也把最接近的一档点亮（不触发 SDL_SetWindowSize）
+    int best = 0;
+    long long bestDist = (long long)w * w + (long long)h * h;  // 足够大的初值
+    for (int i = 0; i < 3; ++i)
+    {
+        const long long dx = w - kResolutionW[i];
+        const long long dy = h - kResolutionH[i];
+        const long long d = dx * dx + dy * dy;
+        if (d < bestDist)
+        {
+            bestDist = d;
+            best = i;
+        }
+    }
+    resIndex_ = best;
+    for (int i = 0; i < 3; ++i)
+        resChecks_[i]->SetSelected(i == resIndex_, false);
+}
+
+void SystemWindow::SelectResolution(int idx, bool apply)
+{
+    if (idx < 0 || idx > 2 || resChecks_.size() != 3) return;
+
+    resIndex_ = idx;
+    for (int i = 0; i < 3; ++i)
+        resChecks_[i]->SetSelected(i == resIndex_, false);
+
+    if (!apply) return;
+    if (!window_)
+    {
+        Log("[SYS] 分辨率=%s 未注入 SDL_Window，跳过\n", kResolutionText[idx]);
+        return;
+    }
+
+    // 与原来的底部 HUD 按钮一致：后续 SDL_WINDOWEVENT_SIZE_CHANGED 统一更新
+    // SCREEN_W/H、GameUI 和各窗口 CenterOn。
+    // 多开外壳里游戏窗口已被 SetParent 成外壳的 WS_CHILD 子窗口，
+    // SDL_SetWindowSize 在这种窗口上改不动 HWND，所以先让外壳连"壳"一起改；
+    // 单开（没跑外壳）时返回 0，照旧走 SDL。
+    // 任意标签都能改：外壳收到请求后会把「自己 + 所有标签窗口」统一成这个尺寸。
+    HWND gameWnd = (HWND)plat::WindowNativeHandle(window_);
+
+    int res = 0;
+    if (gameWnd)
+        res = JcResizeGameWindowEx(gameWnd, kResolutionW[idx], kResolutionH[idx]);
+    if (res == 0)
+    {
+        res = JcResizeGameWindow(kResolutionW[idx], kResolutionH[idx]);
+    }
+    if (res == 0)
+        SDL_SetWindowSize(window_, kResolutionW[idx], kResolutionH[idx]);
+    Log("[SYS] 分辨率 -> %dx%d\n", kResolutionW[idx], kResolutionH[idx]);
+
+    // 记住这一档：写进 exe 同目录的 gdxy2.ini
+    //   [Display] Width / Height —— 下次启动进游戏时按它调整窗口（登录/创建角色页不受影响）
+    const bool savedW = IniConfig::SetInt("gdxy2.ini", "Display", "Width",  kResolutionW[idx]);
+    const bool savedH = IniConfig::SetInt("gdxy2.ini", "Display", "Height", kResolutionH[idx]);
+    Log("[SYS] 分辨率写入 gdxy2.ini [Display] Width=%d Height=%d → %s\n",
+        kResolutionW[idx], kResolutionH[idx], (savedW && savedH) ? "成功" : "失败（只影响下次启动）");
+}
+
+void SystemWindow::LayoutResolution()
+{
+    if (resChecks_.size() != 3) return;
+    for (int i = 0; i < 3; ++i)
+        resChecks_[i]->SetBounds(windowX + kResolutionX[i], windowY + 350, 30, 28);
+}
+
+void SystemWindow::Layout()
+{
+    if (closeBtn_)
+        closeBtn_->SetBounds(windowX + kPanelW - 26, windowY + 2, 23, 23);
+
+    struct Item { int x, y; };
+    static const Item kPos[] = {
+        { 133, 109 }, { 268, 109 }, { 133, 181 }, { 133, 215 }, { 133, 249 },
+        { 133, 283 }, { 133, 316 }, { 268, 181 }, { 268, 249 }, { 268, 283 },
+    };
+    for (size_t i = 0; i < checks_.size() && i < 10; ++i)
+        checks_[i]->SetBounds(windowX + kPos[i].x, windowY + kPos[i].y, 30, 28);
+
+    // 多开外壳：右下空位（接受组队那一列的下面，分辨率行 350 之上）
+    if (launcherCheck_) launcherCheck_->SetBounds(windowX + 268, windowY + 76, 30, 28);
+
+    LayoutResolution();
+
+    sliderRect_.x = windowX + 156;
+    sliderRect_.y = windowY + 150;
+    sliderRect_.w = 215;
+    sliderRect_.h = 18;
+
+    LayoutQuit();
+}
+
+void SystemWindow::LayoutQuit()
+{
+    // 右列 y=316 这排原界面空着（左列同排是「接受组队」复选框，标签到 x≈223），
+    // 面板右缘 441 再留 23px 边距，够放一个 156x26 的按钮。
+    quitRect_.x = windowX + 262;
+    quitRect_.y = windowY + 312;
+    quitRect_.w = 156;
+    quitRect_.h = 26;
+}
+
+bool SystemWindow::IsInWindow(int mx, int my) const
+{
+    return mx >= windowX && mx < windowX + kPanelW &&
+           my >= windowY && my < windowY + kPanelH;
+}
+
+bool SystemWindow::IsDragArea(int mx, int my) const
+{
+    // 顶部 24px 空白带可拖动（对齐 BagWindow 的口径，避免点控件时把窗口拖着走）
+    return IsInWindow(mx, my) && my < windowY + 24;
+}
+
+void SystemWindow::OnMove()
+{
+    Layout();
+}
+
+void SystemWindow::SyncFromSettings()
+{
+    // lua 打开系统：音乐/音效 选中态、滑块位置、8 个开关默认 ~= false
+    const long long mv = GetSettingNum(role_, "音乐音量", 127 | 128);
+    const long long sv = GetSettingNum(role_, "音效音量", 127 | 128);
+    sliderValue_ = VolValue(mv);
+
+    for (size_t i = 0; i < checks_.size(); ++i)
+    {
+        const std::string& k = keys_[i];
+        bool on = false;
+        if (k == "音乐音量")      on = VolEnabled(mv) == 128;
+        else if (k == "音效音量") on = VolEnabled(sv) == 128;
+        else                      on = GetSettingBool(role_, k, true);
+        checks_[i]->SetSelected(on, false);
+    }
+
+    // 多开外壳：读 ini（不是存档里的 设置），和启动时 main.cpp 的判断同源
+    if (launcherCheck_)
+    {
+        int launcherEn = 1;
+        IniConfig::ReadInt("gdxy2.ini", "Launcher", "Enable", &launcherEn);
+        launcherCheck_->SetSelected(launcherEn != 0, false);
+    }
+    ApplyAudio();
+}
+
+void SystemWindow::ApplyAudio()
+{
+    const long long mv = GetSettingNum(role_, "音乐音量", 127 | 128);
+    const int music = (VolEnabled(mv) == 128) ? VolValue(mv) : 0;
+    bgm::set_volume(music);
+
+    // 音效音量：项目里 BattleSfx 只有开关没有音量接口（Mix_Volume 走全局通道），
+    // 这里只把设定落库 + 记日志，音量值等后续给 BattleSfx 加接口时再用。
+    const long long sv = GetSettingNum(role_, "音效音量", 127 | 128);
+    const int sfx = (VolEnabled(sv) == 128) ? VolValue(sv) : 0;
+    Log("[SYS] 音乐音量=%d 音效音量=%d\n", music, sfx);
+}
+
+void SystemWindow::OnToggleKey(const std::string& key, bool on)
+{
+    if (key == "音乐音量" || key == "音效音量")
+    {
+        const std::string vkey = key;
+        const long long cur = GetSettingNum(role_, vkey, 127 | 128);
+        const long long v = on ? (VolValue(cur) | 128) : VolValue(cur);
+        SetSettingNum(role_, vkey, v);
+        ApplyAudio();
+    }
+    else
+    {
+        // lua: __设置[v[1]] = x  →  __rpc:角色_设置(v[1], x)
+        SetSettingBool(role_, key, on);
+    }
+    Log("[SYS] 设置 %s = %s\n", key.c_str(), on ? "true" : "false");
+    if (role_) RoleSaveData(*role_);      // 对齐 lua __rpc:角色_设置 → 落库
+}
+
+// 多开外壳开关：写 gdxy2.ini [Launcher] Enable（启动时 main.cpp:18991 读同一个键）。
+//   · 打开：0 → 1，下次启动会建外壳（带标签条 / 「+」）
+//   · 关闭：1 → 0，下次启动就是普通单窗口
+//   当前这局已经在跑，外壳进程不受影响；提示里写清楚"重启生效"。
+void SystemWindow::OnToggleLauncher(bool on)
+{
+    const int  next = on ? 1 : 0;
+    const bool ok   = IniConfig::SetInt("gdxy2.ini", "Launcher", "Enable", next);
+    if (launcherCheck_) launcherCheck_->SetSelected(on, false);   // 自检入口不经过按钮点击，自己同步勾选态
+    Log("[SYS] 多开外壳 [Launcher] Enable = %d → 写入 gdxy2.ini %s（重启客户端生效）\n",
+        next, ok ? "成功" : "失败");
+    ChatBox::Get().Add(ok
+        ? (on ? "#Y多开外壳已开启#W（gdxy2.ini [Launcher] Enable = 1），重启客户端生效"
+              : "#Y多开外壳已关闭#W（gdxy2.ini [Launcher] Enable = 0），重启客户端生效")
+        : "#R写入 gdxy2.ini 失败#W：文件只读或被占用");
+}
+
+void SystemWindow::SetSliderValue(int v)
+{
+    v = std::max(0, std::min(127, v));
+    if (v == sliderValue_) return;
+    sliderValue_ = v;
+    OnSliderChange(v);
+}
+
+void SystemWindow::OnSliderChange(int v)
+{
+    // lua 滚动事件(x,y,v)：
+    //   音乐/音效音量 = v>0 ? v|128 : v（v==0 连开启位一起清）
+    const long long nv = (v == 0) ? 0 : (v | 128);
+    SetSettingNum(role_, "音乐音量", nv);
+    SetSettingNum(role_, "音效音量", nv);
+
+    for (size_t i = 0; i < checks_.size(); ++i)
+    {
+        if (keys_[i] == "音乐音量" || keys_[i] == "音效音量")
+            checks_[i]->SetSelected(VolEnabled(nv) == 128, false);
+    }
+    ApplyAudio();
+    if (role_) RoleSaveData(*role_);      // 一次拖动只落库一次
+}
+
+void SystemWindow::Render()
+{
+    if (!IsOpen() || !r_) return;
+
+    const WasFrame* f0 = panelWas_.GetFrame(0);
+    if (f0 && f0->tex)
+    {
+        const SDL_Rect dst{ windowX, windowY, f0->width, f0->height };
+        UiDraw::Blit(r_, f0->tex, nullptr, &dst);
+    }
+
+    if (closeBtn_) closeBtn_->Render();
+
+    // 滑块（lua 水平滚动条 215x18，滑块按钮 7x18）
+    {
+        SDL_Rect groove{ sliderRect_.x, sliderRect_.y + sliderRect_.h / 2 - 2,
+                         sliderRect_.w, 4 };
+        UiDraw::Fill(r_, groove.x, groove.y, groove.w, groove.h, 60, 45, 30, 220);
+
+        const WasFrame* knob = knobWas_.GetFrame(0);
+        int knobW = (knob ? knob->width : 7);
+        int x = sliderRect_.x + 3;
+        if (knobW < sliderRect_.w)
+            x += (sliderRect_.w - knobW - 6) * sliderValue_ / 127;
+        const SDL_Rect kd{ x, sliderRect_.y, knobW, (knob ? knob->height : 18) };
+        if (knob && knob->tex)
+            UiDraw::Blit(r_, knob->tex, nullptr, &kd);
+    }
+
+    for (auto& b : checks_) b->Render();
+    for (auto& b : resChecks_) b->Render();
+    if (launcherCheck_) launcherCheck_->Render();
+
+    // 多开外壳标签（背景图没有这块文字，自己画；和 10 个开关同一套字色）
+    {
+        TextStyle lab;
+        lab.size = 14;
+        lab.bold = false;
+        lab.color = SDL_Color{ 240, 230, 190, 255 };
+        lab.shadow = true;
+        TextRender::Get().Draw("多开外壳", windowX + 302, windowY + 82, lab);
+    }
+
+    // 分辨率单选标签：背景图底部是空白区，不会和自带文字标签重叠
+    {
+        TextStyle head;
+        head.size = 14;
+        head.bold = true;
+        head.color = SDL_Color{ 187, 165, 75, 255 };
+        head.shadow = true;
+        head.alpha = 255;
+        TextRender::Get().Draw("分辨率", windowX + 30, windowY + 356, head);
+
+        TextStyle lab = head;
+        lab.bold = false;
+        lab.color = SDL_Color{ 240, 230, 190, 255 };
+        for (int i = 0; i < 3 && i < (int)resChecks_.size(); ++i)
+            TextRender::Get().Draw(kResolutionText[i],
+                                   windowX + kResolutionX[i] + 34,
+                                   windowY + 357, lab);
+    }
+
+    // ---- 退出游戏按钮（本工程新增；背景图这块是空白，底/边框/文字自己画）----
+    if (quitRect_.w > 0 && onQuit_)
+    {
+        const bool hov = quitHover_;
+        UiDraw::Fill(r_, quitRect_.x, quitRect_.y, quitRect_.w, quitRect_.h,
+                     hov ? 104 : 64, hov ? 46 : 28, hov ? 24 : 16, 235);
+
+        const Uint8 er = hov ? 226 : 150;
+        const Uint8 eg = hov ? 196 : 128;
+        const Uint8 eb = hov ? 96  : 62;
+        UiDraw::Fill(r_, quitRect_.x, quitRect_.y, quitRect_.w, 1, er, eg, eb, 255);
+        UiDraw::Fill(r_, quitRect_.x, quitRect_.y + quitRect_.h - 1, quitRect_.w, 1, er, eg, eb, 255);
+        UiDraw::Fill(r_, quitRect_.x, quitRect_.y, 1, quitRect_.h, er, eg, eb, 255);
+        UiDraw::Fill(r_, quitRect_.x + quitRect_.w - 1, quitRect_.y, 1, quitRect_.h, er, eg, eb, 255);
+
+        TextStyle qt;
+        qt.size   = 14;
+        qt.bold   = true;
+        qt.align  = TextAlign::Center;
+        qt.shadow = true;
+        qt.color  = hov ? SDL_Color{ 255, 246, 205, 255 } : SDL_Color{ 240, 224, 170, 255 };
+        const SDL_Rect qbox{ quitRect_.x, quitRect_.y, quitRect_.w, quitRect_.h };
+        TextRender::Get().DrawIn("退出游戏", qbox, qt);
+    }
+}
+
+bool SystemWindow::HandleEvent(const SDL_Event& e)
+{
+    bool consumed = UIWindow::HandleEvent(e);
+    if (!IsOpen()) return consumed;
+
+    int mx = 0, my = 0;
+    if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP)
+    {
+        mx = e.button.x; my = e.button.y;
+    }
+    else if (e.type == SDL_MOUSEMOTION)
+    {
+        mx = e.motion.x; my = e.motion.y;
+    }
+
+    if (closeBtn_) consumed |= closeBtn_->HandleEventAt(e, mx, my);
+    for (auto& b : checks_) consumed |= b->HandleEventAt(e, mx, my);
+    for (auto& b : resChecks_) consumed |= b->HandleEventAt(e, mx, my);
+    if (launcherCheck_) consumed |= launcherCheck_->HandleEventAt(e, mx, my);
+
+    // ---- 退出游戏按钮（必须放在下面「窗口内空白左键吃掉」之前）----
+    if (quitRect_.w > 0 && onQuit_)
+    {
+        const bool inQuit = mx >= quitRect_.x && mx < quitRect_.x + quitRect_.w &&
+                            my >= quitRect_.y && my < quitRect_.y + quitRect_.h;
+        if (e.type == SDL_MOUSEMOTION)
+        {
+            quitHover_ = inQuit;
+        }
+        else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT && inQuit)
+        {
+            quitArmed_ = true;
+            consumed = true;
+        }
+        else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT)
+        {
+            const bool fire = quitArmed_ && inQuit;
+            quitArmed_ = false;
+            if (inQuit) consumed = true;
+            if (fire)
+            {
+                Log("[SYS] 退出游戏按钮 点击 → 保存存档后退出\n");
+                onQuit_();          // RunGame 注入：RoleSaveData + running=false
+                return true;
+            }
+        }
+    }
+
+    // ---- 音量滑块 ----
+    if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT)
+    {
+        if (mx >= sliderRect_.x && mx < sliderRect_.x + sliderRect_.w &&
+            my >= sliderRect_.y && my < sliderRect_.y + sliderRect_.h)
+        {
+            sliderDrag_ = true;
+            const int rel = mx - (sliderRect_.x + 3);
+            SetSliderValue(rel * 127 / std::max(1, sliderRect_.w - 10));
+            consumed = true;
+        }
+        else if (IsInWindow(mx, my))
+        {
+            consumed = true;      // 窗口内空白左键吃掉，别落到地图
+        }
+    }
+    else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT)
+    {
+        if (sliderDrag_) { sliderDrag_ = false; consumed = true; }
+    }
+    else if (e.type == SDL_MOUSEMOTION && sliderDrag_)
+    {
+        const int rel = mx - (sliderRect_.x + 3);
+        SetSliderValue(rel * 127 / std::max(1, sliderRect_.w - 10));
+        consumed = true;
+    }
+
+    return consumed;
+}

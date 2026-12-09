@@ -1,0 +1,49 @@
+# =============================================================================
+#  gdxy2 —— GitHub 上传白名单（只放代码，不放素材和中间产物）
+#
+#  为什么必须这么狠：
+#    · assets 3.0GB / 11586 个文件，单文件 resource.npk 595MB —— GitHub 对
+#      单文件 >100MB 是硬拒绝，整个 push 会直接失败；
+#    · build_android 6.4GB（含 NDK 预编译 SDL），推上去既没意义也推不动；
+#    · iOS 打包时素材是在 Windows 本地塞进 .app 的（打包iOS.bat），
+#      仓库里不需要任何 assets。
+# =============================================================================
+
+# ---- 素材 / 构建目录（体积） ----
+/assets/
+/build/
+/build_rel/
+/build_android/
+/build_ios/
+/ios/build-ios/
+/ios/ipa/
+/ios/_ipa/
+/tools/
+/扩展库/
+/无调用资源/
+/libs/
+/libs64/
+
+# ---- iOS 测试样例是个独立 git 仓库，别当子模块混进来 ----
+/ios/test/
+
+# ---- 编译 / 运行产物 ----
+*.exe
+*.dll
+*.lib
+*.exp
+*.obj
+*.o
+*.pdb
+*.ilk
+*.ipa
+debug.txt
+debug.txt.raw
+*.log
+gdxy2_unsigned.ipa
+
+# ---- 系统 / 编辑器 ----
+.vs/
+.vscode/
+Thumbs.db
+Desktop.ini
