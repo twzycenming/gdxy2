@@ -94,14 +94,20 @@ add_library(gd_sdl2ttf STATIC "${sdl2ttf_SOURCE_DIR}/SDL_ttf.c")
 target_include_directories(gd_sdl2ttf PUBLIC "${sdl2ttf_SOURCE_DIR}")
 target_link_libraries(gd_sdl2ttf PUBLIC SDL2::SDL2-static freetype)
 
-# ---- SDL2_mixer：走官方 CMake，只要 MP3(dr_mp3) + WAV ----
+# ---- SDL2_mixer：走官方 CMake，只要 WAV + MP3(minimp3) ----
+#  坑：2.8.0 里 MP3 走自带的 minimp3，dr_libs 在 src/codecs/dr_libs（源码树内），
+#  根本不存在 external/dr_libs 这个子模块。原先写 GIT_SUBMODULES "external/dr_libs"
+#  会让 FetchContent 去 update 一个不存在的子模块，配置阶段直接失败：
+#    error: pathspec 'external/dr_libs' did not match any file(s) known to git
+#  素材实际只有 .wav(2369) 和 .mp3(42)，OGG/FLAC/OPUS 全关，一个子模块都不用拉。
 FetchContent_Declare(sdl2mixer
     GIT_REPOSITORY https://github.com/libsdl-org/SDL_mixer.git
     GIT_TAG        release-2.8.0
     GIT_SHALLOW    TRUE
-    GIT_SUBMODULES "external/dr_libs")   # dr_mp3 / dr_wav，一个子模块就够
-set(SDL2MIXER_VENDORED ON  CACHE BOOL "" FORCE)
-set(SDL2MIXER_MP3      ON  CACHE BOOL "" FORCE)
+    GIT_SUBMODULES "")
+set(SDL2MIXER_VENDORED    ON  CACHE BOOL "" FORCE)
+set(SDL2MIXER_MP3         ON  CACHE BOOL "" FORCE)
+set(SDL2MIXER_MP3_MINIMP3 ON  CACHE BOOL "" FORCE)
 set(SDL2MIXER_OGG      OFF CACHE BOOL "" FORCE)
 set(SDL2MIXER_FLAC     OFF CACHE BOOL "" FORCE)
 set(SDL2MIXER_OPUS     OFF CACHE BOOL "" FORCE)
