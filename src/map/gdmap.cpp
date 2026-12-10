@@ -5,6 +5,17 @@
 #include <algorithm>
 #include "stb_image.h"      // 新版地图块图是 PNG，stb_image 的实现体在 main.cpp（STB_IMAGE_IMPLEMENTATION）
 
+#if defined(GDXY2_ANDROID) || defined(GDXY2_IOS) || !defined(_WIN32)
+#include <sys/types.h>
+
+#define _fseeki64(stream, offset, origin) \
+    fseeko((stream), (off_t)(offset), (origin))
+
+#define _ftelli64(stream) \
+    ftello((stream))
+#endif
+
+
 uint32_t GDMap::readU32(FILE* file)
 {
     uint8_t b[4] = {0,0,0,0};
