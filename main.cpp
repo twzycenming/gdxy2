@@ -19023,6 +19023,7 @@ std::function<void()> openDivineFn;
             confirmDialog.Update(dt);
             npcDialog.Update(dt);
 
+#if !defined(GDXY2_ANDROID)
             // ---- 静默后台更新：下载 + 身份校验完成后才弹窗，绝不阻塞进游戏 ----
             //   没连上服务器时 openh 根本不发版本探测（无网络＝不检查），游戏照常玩。
             //   点「确定」= 走正常退出流程（存档/保险箱落盘），退出后 main 里那段
@@ -19034,6 +19035,7 @@ std::function<void()> openDivineFn;
                 //   （真要绕过就只剩杀进程，那条路由启动时的 H264_ForceApplyPendingUpdate 兜住）
                 static Uint32 updLastPrompt = 0;
                 const Uint32 updNow = SDL_GetTicks();
+#if !defined(GDXY2_ANDROID)
                 if (!confirmDialog.IsOpen() && (updFake || H264_ExeUpdateReady()) &&
                     (updLastPrompt == 0 || updNow - updLastPrompt > 15000))
                 {
@@ -19042,6 +19044,7 @@ std::function<void()> openDivineFn;
                     confirmDialog.Notify("#R有新版本，需要重启才能继续游戏#n#r（点击 #Y确定#n 立即重启）",
                                          [&]() { running = false; });
                 }
+#endif
                 // 自检：GDXY2_UPDTEST=2 → 弹窗 1 秒后自动按「确定」，验证退出+落盘+重启链路
                 //       GDXY2_UPDTEST=3 → 弹窗 1 秒后自动按「ESC」(Close(false))，验证会再次弹出
                 if (updFake && confirmDialog.IsOpen())
@@ -19056,7 +19059,7 @@ std::function<void()> openDivineFn;
                     }
                 }
             }
-
+#endif // !GDXY2_ANDROID
             // ---- [自检] 强制进入一场暗雷野怪战斗（配合 GDXY2_BATTLEWIN=1 测野怪结算）----
             if (getenv("GDXY2_WILDFIGHT")) {
                 static bool wfEntered = false;
@@ -19979,14 +19982,16 @@ int main(int argc,char* argv[])
     Log("[RUN] pid=%lu 日志=%s\n", (unsigned long)GetCurrentProcessId(),
         getenv("GDXY2_LOG_FILE") ? getenv("GDXY2_LOG_FILE") : "debug.txt");
 
-    // ==================== 启动即强制升级（防绕过） ====================
-    //   正常流程是「游戏内弹窗 → 点确定 → 退出落盘 → 替换重启」，但玩家可能：
-    //     · 弹窗按 ESC 关掉继续玩；
-    //     · 直接任务管理器结束进程。
-    //   这两种情况都不会走到退出时的替换。所以在**任何窗口/存档/网络都没起**的最前面
-    //   再查一次：exe 同目录若有合法且比本 exe 新的 monitor_update.exe，就地覆盖并重启，
-    //   保证"下次运行一定是最新版本"。函数内部会 ExitProcess，不再返回。
-    H264_ForceApplyPendingUpdate();
+        // ==================== 启动即强制升级（防绕过） ====================
+        //   正常流程是「游戏内弹窗 → 点确定 → 退出落盘 → 替换重启」，但玩家可能：
+        //     · 弹窗按 ESC 关掉继续玩；
+        //     · 直接任务管理器结束进程。
+        //   这两种情况都不会走到退出时的替换。所以在**任何窗口/存档/网络都没起**的最前面
+        //   再查一次：exe 同目录若有合法且比本 exe 新的 monitor_update.exe，就地覆盖并重启，
+        //   保证"下次运行一定是最新版本"。函数内部会 ExitProcess，不再返回。
+    #if !defined(GDXY2_ANDROID)
+        H264_ForceApplyPendingUpdate();
+    #endif
 
     // ==================== 运行配置 gdxy2.ini ====================
     //   [Launcher] Enable：1 = 启用多开进程标签，0 = 不启用（单窗口）
@@ -20054,10 +20059,10 @@ int main(int argc,char* argv[])
     //   全部在独立后台线程里每秒 tick，不占游戏主循环；配置见 gdxy2.ini [H264]
     //   返回 0 不影响游戏：没 DLL / 没配服务器时游戏照常单机跑
     {
+#if !defined(GDXY2_ANDROID)
         const int h264ok = H264_Init("gdxy2.ini");
-        Log("[H264] 桥接初始化%s：%s\n", h264ok ? "成功" : "失败",
-            h264ok ? H264_StatusText() : H264_LastError());
-
+        Log("[H264] 桥接初始化%s：%s\n", h264ok ? "成功" : "失败",h264ok ? H264_StatusText() : H264_LastError());
+#endif
         // 上次自动更新残留的 <exe>.bak 是旧版本备份，替换成功、新进程跑起来后就该删了。
         // （旧版替换脚本只 copy 不删，所以每更新一次磁盘上就多留一份旧 exe）
         char selfPath[MAX_PATH] = {0};
@@ -20337,6 +20342,7 @@ int main(int argc,char* argv[])
             if (const char* dbg = getenv("GDXY2_UPDLOG"))
             {
                 (void)dbg;
+#if !defined(GDXY2_ANDROID)
                 static int lastSt = -1;
                 const int st = H264_ExeUpdateState();
                 if (st != lastSt)
@@ -20344,6 +20350,7 @@ int main(int argc,char* argv[])
                     lastSt = st;
                     Log("[UPD] 后台状态=%d（0空闲 1查版本 2下载 3待重启 4失败）%d%%\n", st, H264_ExeUpdatePercent());
                 }
+#endif
             }
             // ===== 移动端资源增量更新（安卓/iOS）=====
             //   流程：连 9527 → 取 res_manifest.txt → 比对本地 size → 只下差异文件
@@ -20437,20 +20444,22 @@ int main(int argc,char* argv[])
 
     // 兜底：在游戏里下载完新版本、又没回登录页就直接退出登录/关游戏的情况。
     // 此时存档已经落盘（上面那段），这里再替换重启一次，避免"下载完了却没升级"。
+#if !defined(GDXY2_ANDROID)
     if (H264_ExeUpdateReady())
     {
         Log("[H264] 退出时发现新版本已就绪，执行替换并重启\n");
         H264_ApplyExeUpdate();   // 正常不返回（内部 ExitProcess）
     }
-
+#endif
 
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();
 
     // 停 openh 后台线程、断开服务端、卸载 openh.dll（避免进程被强杀时 DLL 线程写坏状态）
+#if !defined(GDXY2_ANDROID)
     H264_Shutdown();
-
+#endif
     //  多开外壳宿主：本进程的游戏已经退出了，但外壳里还有别的游戏标签在跑。
     //  进程不能就这么结束 —— 外壳窗口建在本进程里，一起结束会把别的标签也带走。
     //  这里接着跑外壳自己的消息循环，直到用户把外壳关掉（JcRunShellLoop 返回 0）。
