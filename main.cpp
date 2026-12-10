@@ -20109,10 +20109,13 @@ int main(int argc,char* argv[])
 #if defined(GDXY2_IOS)
     {
         int iw = 0, ih = 0, ow = 0, oh = 0;
+        SDL_RendererInfo ri;
+        const char* rname = "?";
+        if (SDL_GetRendererInfo(renderer, &ri) == 0 && ri.name) rname = ri.name;
         SDL_GetWindowSize(window, &iw, &ih);
         SDL_GetRendererOutputSize(renderer, &ow, &oh);
         IOS_LOG("[sdl] video=%s renderer=%s window=%dx%d drawable=%dx%d\n",
-                SDL_GetCurrentVideoDriver(), SDL_GetRendererName(renderer), iw, ih, ow, oh);
+                SDL_GetCurrentVideoDriver(), rname, iw, ih, ow, oh);
     }
 #endif
 #if defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)   // 安卓：首启解压进度条 + 800x600 固定画布
