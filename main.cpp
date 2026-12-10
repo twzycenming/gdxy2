@@ -929,6 +929,7 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
         //   SDL_SetWindowSize / SDL_SetWindowPosition 对这种窗口不生效（还会把画面挪乱），
         //   尺寸和位置统一交给外壳（JcResizeGameWindowEx 会按父窗口找到外壳的进程，跨进程走
         //   WM_JC_RESIZE；单开时它自己返回 0，就退 SDL_SetWindowSize）。
+#if !defined(GDXY2_ANDROID)
         HWND gameWnd = nullptr;
         {
             SDL_SysWMinfo wmInfo;
@@ -936,6 +937,7 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
             if (SDL_GetWindowWMInfo(window, &wmInfo) && wmInfo.subsystem == SDL_SYSWM_WINDOWS)
                 gameWnd = wmInfo.info.win.window;
         }
+#endif
         int res = 0;
         // 窗口变大以后，新露出来的那块（右下）Windows 会用窗口背景色补上，视觉上就是一块黑。
         // 所以改尺寸前先把当前画面（登录页/加载页）拍成纹理，改完立刻按新尺寸铺满present一帧。
@@ -962,9 +964,10 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
                     Log("[SNAP] 改尺寸前 像素(%d,%d)=%08X\n", one.x, one.y, (unsigned)px);
             }
         }
-
+#if !defined(GDXY2_ANDROID)
         if (gameWnd) res = JcResizeGameWindowEx(gameWnd, WANT_W, WANT_H);
         if (res == 0) res = JcResizeGameWindow(WANT_W, WANT_H);
+#endif
         const bool launcherSized = (res != 0);
         if (!launcherSized)
         {
@@ -19814,7 +19817,10 @@ static const bool DEBUG_SKIP_LOGIN = false;
 // 主程序身份标记：openh 桥接层在替换 was_test.exe 前会扫描下载到的 exe 里有没有这个串。
 // 服务端 SERVER_EXE_FILE 目前指向 monitor_client.exe，靠它把"把游戏换成监控客户端"挡下来。
 // __attribute__((used)) 保证这条明文常量不会被优化掉。
-__attribute__((used)) static const char kGdxy2ExeMagic[] = OPENH_EXE_MAGIC;
+#if !defined(GDXY2_ANDROID)
+__attribute__((used))
+static const char kGdxy2ExeMagic[] = OPENH_EXE_MAGIC;
+#endif
 
 #if defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)
 // ============================================================================
@@ -20092,18 +20098,47 @@ int main(int argc,char* argv[])
     srand((unsigned)(time(nullptr) ^ (long)SDL_GetTicks()));
     // 多开外壳启用时窗口先隐藏创建，首帧画好再由外壳显示，避免启动时先露一块蓝底、
     //   再看到游戏画面跳进去；单开（没启用外壳）照常直接显示。
-    SDL_Window* window =SDL_CreateWindow("Game",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,640,480,(g_launcherEnabled ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN) |SDL_WINDOW_RESIZABLE);
-    if (!window) { SDL_Quit(); return 1; }
-    //  记下自己的 SDL 窗口 HWND：声音门控要沿父窗口链找到顶层外壳窗口，
-    //  判断「最小化 / 失焦 / 非激活标签」时统一按顶层窗口算。
+    SDL_Window* window = SDL_CreateWindow(
+        "Game",
+        SDL_WINDOWPOS_CENTERED,
+        SDL_WINDOWPOS_CENTERED,
+        640,
+        480,
+        (g_launcherEnabled ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN)
+            | SDL_WINDOW_RESIZABLE
+    );
+
+    if (!window) {
+        SDL_Quit();
+        return 1;
+    }
+
+    // Windows 专用：获取 HWND，用于多开外壳和声音门控
+    #if !defined(GDXY2_ANDROID)
     {
         SDL_SysWMinfo ai;
         SDL_VERSION(&ai.version);
-        if (SDL_GetWindowWMInfo(window, &ai) && ai.subsystem == SDL_SYSWM_WINDOWS)
+
+        if (SDL_GetWindowWMInfo(window, &ai) &&
+            ai.subsystem == SDL_SYSWM_WINDOWS)
+        {
             g_audioGateHwnd = (HWND)plat::WindowNativeHandle(window);
+        }
     }
-    SDL_Renderer* renderer =SDL_CreateRenderer(window,-1,SDL_RENDERER_ACCELERATED |SDL_RENDERER_PRESENTVSYNC);
-    if (!renderer) { SDL_DestroyWindow(window); SDL_Quit(); return 1; }
+    #endif // !GDXY2_ANDROID
+
+    // Windows / Android / iOS 共用
+    SDL_Renderer* renderer = SDL_CreateRenderer(
+        window,
+        -1,
+        SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC
+    );
+
+    if (!renderer) {
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 1;
+    }
 #if defined(GDXY2_ANDROID)
     // 首次启动：2GB 素材还在后台线程解压，先把进度条画出来顶着（否则主线程空转 → ANR 闪退）
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");   // 线性放大，非整数倍不毛边
@@ -20117,6 +20152,7 @@ int main(int argc,char* argv[])
     //   环境变量 GDXY2_LAUNCHER 可强制覆盖本进程的行为（=0/off 强关，其它非空值强开）。
     //   启用后：本进程把自己这个 SDL 窗口挂进 Jcxy 外壳的第一个标签页，
     //           外壳的「+」会再拉一份本 exe 进新标签（最多 5 个，dk.cpp MAX_GAMES）。
+#if !defined(GDXY2_ANDROID)
     int jc = 0;   //  1 = 本进程已被外壳接管（可能就是外壳宿主），退出时要判断外壳是否还要继续跑
     if (g_launcherEnabled)
     {
@@ -20142,7 +20178,7 @@ int main(int argc,char* argv[])
             Log("[LAUNCHER] SDL_GetWindowWMInfo 失败，多开外壳未启用\n");
         }
     }
-
+#endif
     // 自检：GDXY2_WASDUMP=<某个 .tcp/.was 路径> 只做"逐帧导出 bmp + frames.json"然后退出，
     //   用来肉眼核对某套动画（比如孩子 0400/guard.tcp）本身解码是否正常。
     if (const char* dumpPath = getenv("GDXY2_WASDUMP"))
