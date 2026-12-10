@@ -160,7 +160,8 @@ add_executable(gdxy2 MACOSX_BUNDLE
 target_include_directories(gdxy2 PRIVATE
     "${GD_ROOT}/platform/android_include"
     "${GD_ROOT}/platform"
-    "${GD_ROOT}/include")
+    "${GD_ROOT}/include"
+    "${GD_ROOT}/src")
 file(GLOB GD_INC_SUBDIRS LIST_DIRECTORIES true "${GD_ROOT}/include/*")
 foreach(_d IN LISTS GD_INC_SUBDIRS)
     if(IS_DIRECTORY "${_d}")

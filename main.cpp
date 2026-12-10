@@ -20145,14 +20145,6 @@ int main(int argc,char* argv[])
     WaitAssetExtract(window, renderer);
     inputs::SetRenderer(renderer);   // 安卓：之后所有 SDL_GetMouseState 都要按画布换算
     canvas::Init(renderer);          // 800x600 渲染目标纹理；Composite 负责等比铺满整屏
-#endif
-
-    // 多开外壳（原 src/dk.c → src/dk.cpp，接口见 include/DkLauncher.h）：
-    //   开关在 gdxy2.ini 的 [Launcher] Enable：1 = 启用（标签条 + 「+」多开），0 = 不启用（单窗口）。
-    //   环境变量 GDXY2_LAUNCHER 可强制覆盖本进程的行为（=0/off 强关，其它非空值强开）。
-    //   启用后：本进程把自己这个 SDL 窗口挂进 Jcxy 外壳的第一个标签页，
-    //           外壳的「+」会再拉一份本 exe 进新标签（最多 5 个，dk.cpp MAX_GAMES）。
-#if !defined(GDXY2_ANDROID)
     int jc = 0;   //  1 = 本进程已被外壳接管（可能就是外壳宿主），退出时要判断外壳是否还要继续跑
     if (g_launcherEnabled)
     {
