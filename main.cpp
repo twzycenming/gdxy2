@@ -37,7 +37,9 @@
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
 #include <SDL2/SDL_mixer.h>
+#if !defined(GDXY2_ANDROID)
 #include <SDL2/SDL_syswm.h>   // 取 Win32 HWND（多开外壳要 SetParent 进外壳窗口）
+#endif
 #include "platform/platform.h"  // 平台抽象层：原生窗口句柄/目录/文件（移动端返回 nullptr，整块逻辑跳过）
 #include "core/FixedCanvas.h"   // 安卓：800x600 固定画布 + 等比放大居中（PC 不 Init，Composite 透传）
 #include "core/InputScale.h"    // 安卓：窗口/触摸坐标 → 800x600 画布坐标（PC 原样返回）
