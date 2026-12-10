@@ -7,6 +7,13 @@
 #include "core/ArchiveGuard.h"
 #include "core/SecretVault.h"
 #include "utils.hpp"
+#include "../../platform/platform.h"   // plat::EnsureDirForFile：建目录不抛异常
+
+#if defined(GDXY2_IOS)
+// platform/ios_entry.c：把诊断信息写进 Documents/gdxy2_boot.log（文件 App 可读）
+extern "C" void gdxy2_ios_log(const char* fmt, ...);
+#include <unistd.h>   // getcwd
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -81,7 +88,24 @@ static const char* kSchema[] =
 // 库文件不存在时按上面的结构新建；失败就把半成品删掉，绝不留下坏库
 static bool CreateDatabaseFile(const std::string& path, std::string& err)
 {
-    std::filesystem::create_directories(std::filesystem::path(path).parent_path());
+    // 建父目录必须用 error_code 版本：整个工程是 -fno-exceptions，
+    // 而 std::filesystem::create_directories 出错是抛异常 → 直接 terminate（真机闪退）。
+    // plat::EnsureDirForFile 在 win32 / posix 两套实现里都是 error_code 版本。
+    const std::string parent = std::filesystem::path(path).parent_path().string();
+    if (!plat::EnsureDirForFile(path))
+    {
+        err = std::string("创建存档目录失败: ") + (parent.empty() ? std::string("(当前目录)") : parent);
+#if defined(GDXY2_IOS)
+        {
+            char cwd[1024] = { 0 };
+            if (!getcwd(cwd, sizeof(cwd))) cwd[0] = '\0';
+            gdxy2_ios_log("[db] 建目录失败 path=%s parent=%s cwd=%s errno_dir=%s\n",
+                          path.c_str(), parent.c_str(), cwd[0] ? cwd : "(?)",
+                          plat::DirExists(parent) ? "目录已存在" : "目录不存在");
+        }
+#endif
+        return false;
+    }
 
     SQLiteDB db;
     if (!db.Open(path.c_str()))
@@ -99,7 +123,10 @@ static bool CreateDatabaseFile(const std::string& path, std::string& err)
         {
             err = std::string("建表失败: ") + sql + "\n" + db.LastError();
             db.Close();
-            std::filesystem::remove(path);
+            {
+                std::error_code ec;   // 不抛异常版删除，失败就算了
+                std::filesystem::remove(path, ec);
+            }
             return false;
         }
     }
@@ -113,7 +140,9 @@ bool InitGameDatabase()
 {
     g_dbError.clear();
 
-    if (!fs::exists(ResDbPath()))
+    std::error_code ec_exists;
+    const bool dbExists = fs::exists(ResDbPath(), ec_exists);   // 不抛异常版
+    if (!dbExists)
     {
         std::string err;
         if (!CreateDatabaseFile(ResDbPath(), err))

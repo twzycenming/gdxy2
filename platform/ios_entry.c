@@ -1,5 +1,5 @@
 // ===========================================================================
-//  ios_entry.c -- iOS 侧的启动前准备（工作目录 + assets 软链）
+//  ios_entry.c -- iOS 侧的启动前准备（工作目录 + assets 软链 + 启动日志）
 //
 //  ---- 入口在哪（这里以前踩过坑，记一下） ----
 //  iOS 的进程入口不能是 main.cpp 那个 main()：UIKit 后端要求先跑
@@ -18,43 +18,193 @@
 //  ---- 工作目录怎么安排（iOS 能不能跑起来的关键） ----
 //  整个工程里读资源全是 "assets/..." 这种相对路径，写文件（debug.txt、存档、
 //  sqlite）也是相对路径。安卓上靠 cwd = 私有目录（可写）解决，而 iOS 上：
-//    · .app 包是只读的，chdir 进去资源能读、日志写不了；
-//    · Documents 可写，但里面没有资源。
-//  所以这里这么干：
 //    cwd = Documents/gdxy2/            （SDL_GetPrefPath，可写）
 //    Documents/gdxy2/assets -> .app/assets   （软链，只读资源照旧能相对访问）
-//  第一次启动只是建一个软链，不做任何拷贝，秒开；读写两条路都不冲突。
-//  软链建不出来（极少见）时回退成 chdir 到 bundle —— 游戏能跑，只是写不了日志。
+//  第一版只认 SDL_GetPrefPath 一条路，一旦它返回的目录没能真正 chdir 成功，
+//  就会静默回退到 .app（只读）—— 于是第一个 mkdir("data") 抛 filesystem_error，
+//  而工程是 -fno-exceptions，异常直接 terminate，表现就是"点开闪退"。
+//  （真机崩溃栈：InitGameDatabase → filesystem::create_directories → abort）
+//  现在改成：候选目录逐个试 → 必须"能 chdir 且真能写"才接受，
+//  全失败才回退 .app；每一步都写进 Documents/gdxy2_boot.log（文件 App 里能看到）。
 // ===========================================================================
 #define SDL_MAIN_HANDLED          // 只是用 SDL 的文件系统函数，别让 SDL 改 main
 #include <SDL2/SDL.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
+#define IOS_PATH_MAX 2048
+
+static FILE* g_bootlog = NULL;
+
+// ---------------------------------------------------------------- 启动日志
+// 落盘在 Documents/gdxy2_boot.log：plist 里 UIFileSharingEnabled = true，
+// 手机「文件」App → 我的 iPhone → gdxy2 → 就能直接翻到，不需要 Mac / Xcode。
+static void boot_log_open(void)
+{
+    char p[IOS_PATH_MAX];
+    const char* home = getenv("HOME");
+    if (!home || !*home) return;
+
+    snprintf(p, sizeof(p), "%s/Documents", home);
+    mkdir(p, 0755);
+    snprintf(p, sizeof(p), "%s/Documents/gdxy2_boot.log", home);
+    g_bootlog = fopen(p, "w");
+}
+
+void gdxy2_ios_log(const char* fmt, ...)
+{
+    va_list ap;
+    if (!g_bootlog) boot_log_open();
+    if (!g_bootlog) return;
+    va_start(ap, fmt);
+    vfprintf(g_bootlog, fmt, ap);
+    va_end(ap);
+    fflush(g_bootlog);
+}
+
+// ---------------------------------------------------------------- 目录工具
+static int mkdir_p(const char* path)
+{
+    char tmp[IOS_PATH_MAX];
+    size_t len;
+    char* p;
+
+    if (!path || !*path) return -1;
+    len = strlen(path);
+    if (len >= sizeof(tmp)) return -1;
+    memcpy(tmp, path, len + 1);
+
+    for (p = tmp + 1; *p; ++p)
+    {
+        if (*p == '/')
+        {
+            *p = '\0';
+            if (mkdir(tmp, 0755) != 0 && errno != EEXIST) { *p = '/'; return -1; }
+            *p = '/';
+        }
+    }
+    if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+    return 0;
+}
+
+// "能 chdir 进去" 还不算，"真能建文件" 才算可写（只读卷上 access(W_OK) 也可能骗人）
+static int dir_is_writable(void)
+{
+    FILE* f = fopen(".gdxy2_write_test", "w");
+    if (!f) return 0;
+    fclose(f);
+    unlink(".gdxy2_write_test");
+    return 1;
+}
+
+static int try_cwd(const char* what, const char* dir)
+{
+    if (!dir || !*dir)
+    {
+        gdxy2_ios_log("[cwd] %s: (空)\n", what);
+        return 0;
+    }
+
+    mkdir_p(dir);
+
+    if (chdir(dir) != 0)
+    {
+        gdxy2_ios_log("[cwd] %s: chdir 失败 errno=%d (%s)  dir=%s\n",
+                      what, errno, strerror(errno), dir);
+        return 0;
+    }
+    if (!dir_is_writable())
+    {
+        gdxy2_ios_log("[cwd] %s: 目录不可写  dir=%s\n", what, dir);
+        return 0;
+    }
+    gdxy2_ios_log("[cwd] %s: OK  dir=%s\n", what, dir);
+    return 1;
+}
+
+// ---------------------------------------------------------------- 入口
 void gdxy2_ios_prepare(void)
 {
-    char* base = SDL_GetBasePath();                  // /var/containers/Bundle/Application/<uuid>/gdxy2.app/
-    char* pref = SDL_GetPrefPath("gdxy2", "gdxy2");  // .../Documents/gdxy2/  （末尾带 /）
+    char* base = NULL;
+    char* pref = NULL;
+    const char* home = NULL;
+    char home_dir[IOS_PATH_MAX];
+    char cwd[IOS_PATH_MAX];
+    int ok = 0;
 
-    if (base && pref) {
-        if (chdir(pref) == 0) {
-            struct stat st;
-            if (lstat("assets", &st) != 0) {
-                char target[4096];
-                snprintf(target, sizeof(target), "%sassets", base);
-                if (symlink(target, "assets") != 0) {
-                    fprintf(stderr, "[gdxy2] symlink(assets) 失败，回退到 bundle 目录（只读）\n");
-                    chdir(base);
+    boot_log_open();
+    gdxy2_ios_log("========= gdxy2 iOS boot =========\n");
+
+    base = SDL_GetBasePath();                  // /var/containers/Bundle/Application/<uuid>/gdxy2.app/
+    pref = SDL_GetPrefPath("gdxy2", "gdxy2");  // .../Documents/gdxy2/  （末尾带 /）
+    home = getenv("HOME");
+
+    gdxy2_ios_log("[env] base = %s\n", base ? base : "(null)");
+    gdxy2_ios_log("[env] pref = %s\n", pref ? pref : "(null)");
+    gdxy2_ios_log("[env] home = %s\n", home ? home : "(null)");
+
+    // 候选 1：SDL 的推荐目录
+    if (pref && *pref) ok = try_cwd("PrefPath", pref);
+
+    // 候选 2：自己拼 $HOME/Documents/gdxy2（SDL 那条路出问题时兜底，沙箱里一定可写）
+    if (!ok && home && *home)
+    {
+        snprintf(home_dir, sizeof(home_dir), "%s/Documents/gdxy2", home);
+        ok = try_cwd("HOME/Documents", home_dir);
+    }
+
+    // 候选 3：包内（只读，最后兜底：能玩，但存不了档、写不了日志）
+    if (!ok && base)
+    {
+        if (chdir(base) == 0)
+        {
+            gdxy2_ios_log("[cwd] Bundle: OK（只读兜底）\n");
+            ok = 1;
+        }
+        else
+        {
+            gdxy2_ios_log("[cwd] Bundle: chdir 失败 errno=%d\n", errno);
+        }
+    }
+
+    if (!ok) gdxy2_ios_log("[cwd] 没有任何可用工作目录，资源大概率读不到\n");
+
+    // ---- assets 软链：包内资源照旧用 "assets/..." 相对路径访问 ----
+    if (base)
+    {
+        struct stat st;
+        if (lstat("assets", &st) == 0)
+        {
+            gdxy2_ios_log("[assets] 已存在，跳过软链\n");
+        }
+        else
+        {
+            char target[IOS_PATH_MAX];
+            snprintf(target, sizeof(target), "%sassets", base);
+            if (symlink(target, "assets") == 0)
+            {
+                gdxy2_ios_log("[assets] 软链建立 OK -> %s\n", target);
+            }
+            else
+            {
+                gdxy2_ios_log("[assets] symlink 失败 errno=%d (%s) -> %s\n",
+                              errno, strerror(errno), target);
+                // 软链失败且当前目录里确实没有 assets：退回包内（能玩，写不了档）
+                if (access("assets", R_OK) != 0)
+                {
+                    if (chdir(base) == 0) gdxy2_ios_log("[assets] 回退到包内目录\n");
                 }
             }
-        } else {
-            fprintf(stderr, "[gdxy2] chdir(PrefPath) 失败，回退到 bundle 目录（只读）\n");
-            chdir(base);
         }
-    } else {
-        if (base) chdir(base);
     }
+
+    if (getcwd(cwd, sizeof(cwd))) gdxy2_ios_log("[cwd] 最终 cwd = %s\n", cwd);
+    gdxy2_ios_log("==================================\n");
 
     if (pref) SDL_free(pref);
     if (base) SDL_free(base);

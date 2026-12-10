@@ -81,9 +81,11 @@
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<false/>
 
-	<!-- 关闭启动图缓存差异，黑屏由游戏自己画 -->
-	<key>UILaunchStoryboardName</key>
-	<string></string>
+	<!-- 启动屏：不能用 UILaunchStoryboardName（空值指向不存在的 storyboard，
+	     UIKit 启动时 NSInvalidArgumentException 直接闪退）。
+	     iOS 14+ 用 UILaunchScreen 空字典 = 纯色启动屏，不需要任何资源文件。 -->
+	<key>UILaunchScreen</key>
+	<dict/>
 
 	<key>NSHighResolutionCapable</key>
 	<true/>
