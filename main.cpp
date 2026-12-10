@@ -29,9 +29,10 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iterator>
-
 #include "gdxy2.hpp"
+#if defined(_WIN32)
 #include "openh_bridge/h264_bridge.h"   // openh.dll 动态加载封装：连接服务端 / 主程序自更新 / DLL 热更新
+#endif
 #include "net/net_update.h"             // 移动端资源增量更新（安卓/iOS 走 9527 协议；PC 为空实现）
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
