@@ -15,6 +15,9 @@
 #include <vector>
 #if !defined(_WIN32)
 #include <dirent.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 // 安卓专有的日志镜像（logcat + /sdcard 外部文件）。iOS 构建里 GDXY2_ANDROID 也定义着，
 // 但既没有 android/log.h、也没有可写的 /sdcard，必须排除；
