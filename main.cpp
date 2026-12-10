@@ -29,17 +29,14 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iterator>
+
 #include "gdxy2.hpp"
-#if !defined(GDXY2_ANDROID)
 #include "openh_bridge/h264_bridge.h"   // openh.dll 动态加载封装：连接服务端 / 主程序自更新 / DLL 热更新
-#endif
 #include "net/net_update.h"             // 移动端资源增量更新（安卓/iOS 走 9527 协议；PC 为空实现）
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
 #include <SDL2/SDL_mixer.h>
-#if !defined(GDXY2_ANDROID)
 #include <SDL2/SDL_syswm.h>   // 取 Win32 HWND（多开外壳要 SetParent 进外壳窗口）
-#endif
 #include "platform/platform.h"  // 平台抽象层：原生窗口句柄/目录/文件（移动端返回 nullptr，整块逻辑跳过）
 #include "core/FixedCanvas.h"   // 安卓：800x600 固定画布 + 等比放大居中（PC 不 Init，Composite 透传）
 #include "core/InputScale.h"    // 安卓：窗口/触摸坐标 → 800x600 画布坐标（PC 原样返回）
@@ -929,7 +926,6 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
         //   SDL_SetWindowSize / SDL_SetWindowPosition 对这种窗口不生效（还会把画面挪乱），
         //   尺寸和位置统一交给外壳（JcResizeGameWindowEx 会按父窗口找到外壳的进程，跨进程走
         //   WM_JC_RESIZE；单开时它自己返回 0，就退 SDL_SetWindowSize）。
-#if !defined(GDXY2_ANDROID)
         HWND gameWnd = nullptr;
         {
             SDL_SysWMinfo wmInfo;
@@ -937,7 +933,6 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
             if (SDL_GetWindowWMInfo(window, &wmInfo) && wmInfo.subsystem == SDL_SYSWM_WINDOWS)
                 gameWnd = wmInfo.info.win.window;
         }
-#endif
         int res = 0;
         // 窗口变大以后，新露出来的那块（右下）Windows 会用窗口背景色补上，视觉上就是一块黑。
         // 所以改尺寸前先把当前画面（登录页/加载页）拍成纹理，改完立刻按新尺寸铺满present一帧。
@@ -964,10 +959,9 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
                     Log("[SNAP] 改尺寸前 像素(%d,%d)=%08X\n", one.x, one.y, (unsigned)px);
             }
         }
-#if !defined(GDXY2_ANDROID)
+
         if (gameWnd) res = JcResizeGameWindowEx(gameWnd, WANT_W, WANT_H);
         if (res == 0) res = JcResizeGameWindow(WANT_W, WANT_H);
-#endif
         const bool launcherSized = (res != 0);
         if (!launcherSized)
         {
@@ -19026,7 +19020,6 @@ std::function<void()> openDivineFn;
             confirmDialog.Update(dt);
             npcDialog.Update(dt);
 
-#if !defined(GDXY2_ANDROID)
             // ---- 静默后台更新：下载 + 身份校验完成后才弹窗，绝不阻塞进游戏 ----
             //   没连上服务器时 openh 根本不发版本探测（无网络＝不检查），游戏照常玩。
             //   点「确定」= 走正常退出流程（存档/保险箱落盘），退出后 main 里那段
@@ -19038,7 +19031,6 @@ std::function<void()> openDivineFn;
                 //   （真要绕过就只剩杀进程，那条路由启动时的 H264_ForceApplyPendingUpdate 兜住）
                 static Uint32 updLastPrompt = 0;
                 const Uint32 updNow = SDL_GetTicks();
-#if !defined(GDXY2_ANDROID)
                 if (!confirmDialog.IsOpen() && (updFake || H264_ExeUpdateReady()) &&
                     (updLastPrompt == 0 || updNow - updLastPrompt > 15000))
                 {
@@ -19047,7 +19039,6 @@ std::function<void()> openDivineFn;
                     confirmDialog.Notify("#R有新版本，需要重启才能继续游戏#n#r（点击 #Y确定#n 立即重启）",
                                          [&]() { running = false; });
                 }
-#endif
                 // 自检：GDXY2_UPDTEST=2 → 弹窗 1 秒后自动按「确定」，验证退出+落盘+重启链路
                 //       GDXY2_UPDTEST=3 → 弹窗 1 秒后自动按「ESC」(Close(false))，验证会再次弹出
                 if (updFake && confirmDialog.IsOpen())
@@ -19062,7 +19053,7 @@ std::function<void()> openDivineFn;
                     }
                 }
             }
-#endif // !GDXY2_ANDROID
+
             // ---- [自检] 强制进入一场暗雷野怪战斗（配合 GDXY2_BATTLEWIN=1 测野怪结算）----
             if (getenv("GDXY2_WILDFIGHT")) {
                 static bool wfEntered = false;
@@ -19817,10 +19808,7 @@ static const bool DEBUG_SKIP_LOGIN = false;
 // 主程序身份标记：openh 桥接层在替换 was_test.exe 前会扫描下载到的 exe 里有没有这个串。
 // 服务端 SERVER_EXE_FILE 目前指向 monitor_client.exe，靠它把"把游戏换成监控客户端"挡下来。
 // __attribute__((used)) 保证这条明文常量不会被优化掉。
-#if !defined(GDXY2_ANDROID)
-__attribute__((used))
-static const char kGdxy2ExeMagic[] = OPENH_EXE_MAGIC;
-#endif
+__attribute__((used)) static const char kGdxy2ExeMagic[] = OPENH_EXE_MAGIC;
 
 #if defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)
 // ============================================================================
@@ -19916,6 +19904,9 @@ static void WaitAssetExtract(SDL_Window*, SDL_Renderer*) {}
 #endif
 
 #if defined(GDXY2_IOS)
+// platform/ios_entry.c：把工作目录切到 Documents/gdxy2（可写），并把 assets 软链到包内。
+// 必须在任何相对路径读写之前执行；此时已经跑在 UIApplicationMain 的
+// didFinishLaunching 里，SDL_GetPrefPath / SDL_GetBasePath 可用。
 extern "C" void gdxy2_ios_prepare(void);
 #endif
 
@@ -19925,19 +19916,37 @@ int main(int argc,char* argv[])
     gdxy2_ios_prepare();
 #endif
 #ifndef GDXY2_RELEASE
+    // 开发版：源码统一 UTF-8，控制台代码页同步切到 UTF-8，避免 printf 出来的中文乱码
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
 #endif
 #ifdef GDXY2_RELEASE
+    // 发行版：没有控制台（-mwindows），把 stdout/stderr 直接丢到 NUL，
+    // 免得散落各处的 printf/fwrite 在无控制台句柄时反复失败。
     freopen("NUL", "w", stdout);
     freopen("NUL", "w", stderr);
+    // 发行版：置一个进程级标记，openh.dll（第三方 DLL，一份文件给两种版本共用）
+    // 看到它就完全不写 Client_debug.txt。必须在 LoadLibrary(openh.dll) 之前置好，
+    // 所以放在 main 最前面。开发版不置 → DLL 照常写日志。
     SetEnvironmentVariableA("GDXY2_NO_DEBUG_FILES", "1");
 #endif
+    // 开发者重签开关：--resign 跳过存档完整性校验，按当前库重算签名
+    // 只有 DEBUG_HOOKS=1 的调试构建（was_test_dbg.exe）才有这条，发行版不编进去
 #ifdef GDXY2_ENABLE_RESIGN
     for (int i = 1; i < argc; ++i)
         if (argv[i] && std::strcmp(argv[i], "--resign") == 0)
             ArchiveGuard::SetResignMode(true);
 #endif
+
+    // 双击/explorer/ShellExecute 启动时继承的是资源管理器的工作目录（如 C:\Windows\SysWOW64），
+    // 而存档、表、字体都按相对路径解析，会读到别的目录（甚至当场新建一套空档）。
+    // 启动即把 CWD 切到 exe 所在目录，保证"双击"和"命令行/bat"行为一致。
+    //
+    // iOS 例外：这里没有 exe，stub 的 GetModuleFileNameA 给的是 $HOME（= 沙箱容器根），
+    // 而 iOS 不允许在容器根新建条目。真机上这段会把 gdxy2_ios_prepare() 好不容易设好的
+    // 可写工作目录（Documents/gdxy2）顶掉，于是第一个 mkdir("data") 就失败 →
+    // "创建存档目录失败: data"。iOS 的 cwd 由 ios_entry.c 负责，这里整段跳过。
+#if !defined(GDXY2_IOS)
     {
         char exePath[MAX_PATH] = { 0 };
         if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
@@ -19963,19 +19972,30 @@ int main(int argc,char* argv[])
             }
         }
     }
+#endif   // !GDXY2_IOS
 
     if (getenv("GDXY2_MASKBORDER")) g_showMaskDebug = true;
     if (getenv("GDXY2_NPCBOX"))     { g_showNpcBox = true; g_showMaskDebug = true; }
+    // 遮罩默认打开；GDXY2_MASKOFF=1 启动即关（自检截图用，等价于按一下空格）
     if (getenv("GDXY2_MASKOFF"))    g_showMaskOverlay = false;
     LOG_ON();
     ClearLog();
     Log("[RUN] pid=%lu 日志=%s\n", (unsigned long)GetCurrentProcessId(),
         getenv("GDXY2_LOG_FILE") ? getenv("GDXY2_LOG_FILE") : "debug.txt");
-    #if !defined(GDXY2_ANDROID)
-        H264_ForceApplyPendingUpdate();
-    #endif
+
+    // ==================== 启动即强制升级（防绕过） ====================
+    //   正常流程是「游戏内弹窗 → 点确定 → 退出落盘 → 替换重启」，但玩家可能：
+    //     · 弹窗按 ESC 关掉继续玩；
+    //     · 直接任务管理器结束进程。
+    //   这两种情况都不会走到退出时的替换。所以在**任何窗口/存档/网络都没起**的最前面
+    //   再查一次：exe 同目录若有合法且比本 exe 新的 monitor_update.exe，就地覆盖并重启，
+    //   保证"下次运行一定是最新版本"。函数内部会 ExitProcess，不再返回。
+    H264_ForceApplyPendingUpdate();
 
     // ==================== 运行配置 gdxy2.ini ====================
+    //   [Launcher] Enable：1 = 启用多开进程标签，0 = 不启用（单窗口）
+    //   · 文件不存在时自动在 exe 同目录生成一份带注释的模板（用户改完重启即可）；
+    //   · 环境变量 GDXY2_LAUNCHER 优先级更高：=0/off 强关，其它非空值强开。
     {
         static const std::string kDefaultIni =
             "; ============================================================\n"
@@ -20032,11 +20052,18 @@ int main(int argc,char* argv[])
             iniPath.c_str(), iniHas ? (iniEnable ? "1" : "0") : "缺失(默认不启用)",
             g_launcherEnabled ? "启用" : "不启用", envNote.c_str());
     }
+
+    // ==================== openh.dll 桥接 ====================
+    //   ① 连接服务端   ② 主程序版本自更新   ③ openh.dll 热更新
+    //   全部在独立后台线程里每秒 tick，不占游戏主循环；配置见 gdxy2.ini [H264]
+    //   返回 0 不影响游戏：没 DLL / 没配服务器时游戏照常单机跑
     {
-#if !defined(GDXY2_ANDROID)
         const int h264ok = H264_Init("gdxy2.ini");
-        Log("[H264] 桥接初始化%s：%s\n", h264ok ? "成功" : "失败",h264ok ? H264_StatusText() : H264_LastError());
-#endif
+        Log("[H264] 桥接初始化%s：%s\n", h264ok ? "成功" : "失败",
+            h264ok ? H264_StatusText() : H264_LastError());
+
+        // 上次自动更新残留的 <exe>.bak 是旧版本备份，替换成功、新进程跑起来后就该删了。
+        // （旧版替换脚本只 copy 不删，所以每更新一次磁盘上就多留一份旧 exe）
         char selfPath[MAX_PATH] = {0};
         if (GetModuleFileNameA(nullptr, selfPath, MAX_PATH) > 0)
         {
@@ -20053,64 +20080,59 @@ int main(int argc,char* argv[])
 
     SetConsoleOutputCP(CP_UTF8);   // 源码已是 UTF-8：控制台与日志统一按 UTF-8 输出，避免中文乱码
     SDL_SetHint(SDL_HINT_IME_SHOW_UI, "1");
+    //  标签被拖出外壳变成独立窗口时会立刻失焦；SDL 默认"失焦就自己最小化窗口"，
+    //  表现就是"拖出去以后完全看不见画面、像被藏到后台"。关掉这个默认行为，
+    //  独立窗口保持正常显示（多开外壳里各标签本来就是靠外壳自己隐藏/显示）。
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
     SDL_Init(SDL_INIT_VIDEO);
+    // 随机数播种：此前全工程没有 srand()，rand() 走默认种子 1，
+    //   于是每次启动活动怪/地煞星/师门弟子/任务怪的落格完全一样（"重进游戏怪还在原位"）。
+    //   用时间秒 + 启动毫秒混一个种子：同一次启动内序列稳定，两次启动不同。
     srand((unsigned)(time(nullptr) ^ (long)SDL_GetTicks()));
-    SDL_Window* window = SDL_CreateWindow(
-        "Game",
-        SDL_WINDOWPOS_CENTERED,
-        SDL_WINDOWPOS_CENTERED,
-        640,
-        480,
-        (g_launcherEnabled ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN)
-            | SDL_WINDOW_RESIZABLE
-    );
-
-    if (!window) {
-        SDL_Quit();
-        return 1;
-    }
-    #if defined(_WIN32)
+    // 多开外壳启用时窗口先隐藏创建，首帧画好再由外壳显示，避免启动时先露一块蓝底、
+    //   再看到游戏画面跳进去；单开（没启用外壳）照常直接显示。
+    SDL_Window* window =SDL_CreateWindow("Game",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,640,480,(g_launcherEnabled ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN) |SDL_WINDOW_RESIZABLE);
+    if (!window) { SDL_Quit(); return 1; }
+    //  记下自己的 SDL 窗口 HWND：声音门控要沿父窗口链找到顶层外壳窗口，
+    //  判断「最小化 / 失焦 / 非激活标签」时统一按顶层窗口算。
     {
         SDL_SysWMinfo ai;
         SDL_VERSION(&ai.version);
-
-        if (SDL_GetWindowWMInfo(window, &ai) &&
-            ai.subsystem == SDL_SYSWM_WINDOWS)
-        {
+        if (SDL_GetWindowWMInfo(window, &ai) && ai.subsystem == SDL_SYSWM_WINDOWS)
             g_audioGateHwnd = (HWND)plat::WindowNativeHandle(window);
-        }
     }
-    #endif
-
-    // Windows / Android / iOS 共用
-    SDL_Renderer* renderer = SDL_CreateRenderer(
-        window,
-        -1,
-        SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC
-    );
-
-    if (!renderer) {
-        SDL_DestroyWindow(window);
-        SDL_Quit();
-        return 1;
-    }
-#if defined(_WIN32) || defined(__WIN32__)
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+    SDL_Renderer* renderer =SDL_CreateRenderer(window,-1,SDL_RENDERER_ACCELERATED |SDL_RENDERER_PRESENTVSYNC);
+    if (!renderer) { SDL_DestroyWindow(window); SDL_Quit(); return 1; }
+#if defined(GDXY2_ANDROID)
+    // 首次启动：2GB 素材还在后台线程解压，先把进度条画出来顶着（否则主线程空转 → ANR 闪退）
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");   // 线性放大，非整数倍不毛边
     WaitAssetExtract(window, renderer);
-    inputs::SetRenderer(renderer);
-    canvas::Init(renderer);
-    int jc = 0;
+    inputs::SetRenderer(renderer);   // 安卓：之后所有 SDL_GetMouseState 都要按画布换算
+    canvas::Init(renderer);          // 800x600 渲染目标纹理；Composite 负责等比铺满整屏
+#endif
+
+    // 多开外壳（原 src/dk.c → src/dk.cpp，接口见 include/DkLauncher.h）：
+    //   开关在 gdxy2.ini 的 [Launcher] Enable：1 = 启用（标签条 + 「+」多开），0 = 不启用（单窗口）。
+    //   环境变量 GDXY2_LAUNCHER 可强制覆盖本进程的行为（=0/off 强关，其它非空值强开）。
+    //   启用后：本进程把自己这个 SDL 窗口挂进 Jcxy 外壳的第一个标签页，
+    //           外壳的「+」会再拉一份本 exe 进新标签（最多 5 个，dk.cpp MAX_GAMES）。
+    int jc = 0;   //  1 = 本进程已被外壳接管（可能就是外壳宿主），退出时要判断外壳是否还要继续跑
     if (g_launcherEnabled)
     {
         SDL_SysWMinfo wmInfo;
         SDL_VERSION(&wmInfo.version);
         if (SDL_GetWindowWMInfo(window, &wmInfo) && wmInfo.subsystem == SDL_SYSWM_WINDOWS)
         {
-            Sethd(OnLauncherTabClosed);
+            Sethd(OnLauncherTabClosed);            // 外壳关标签回调（Bqhd 约定），这里只落日志
+            //  只允许一个外壳：已有外壳在跑时 StartJc 会把本窗口挂进那个外壳并返回 1；
+            //  返回 0 表示没被任何外壳接收（没有外壳、外壳已满、或加入失败），
+            //  这时窗口必须自己亮出来，否则进程会变成一个看不见的“僵尸”。
             jc = StartJc(nullptr, (HWND)plat::WindowNativeHandle(window));
             if (jc == 0)
                 SDL_ShowWindow(window);
+            // 标签建好之后才有得改：标题走 ANSI(GBK)，源码是 UTF-8 → 先转码；
+            //   图标用 assets\loge.ico：登录页/创建角色页还没有主角头像，标签前面显示这个项目 logo
+            //   （进游戏后由 SyncLauncherTabIcon 换成英雄头像）
             SetName(Utf8ToGbk("大话西游2 单机版").c_str(), g_launcherLogoIcon.c_str());
             Log("[LAUNCHER] StartJc ret=%d hwnd=%p\n", jc, (void*)plat::WindowNativeHandle(window));
         }
@@ -20119,7 +20141,9 @@ int main(int argc,char* argv[])
             Log("[LAUNCHER] SDL_GetWindowWMInfo 失败，多开外壳未启用\n");
         }
     }
-#endif
+
+    // 自检：GDXY2_WASDUMP=<某个 .tcp/.was 路径> 只做"逐帧导出 bmp + frames.json"然后退出，
+    //   用来肉眼核对某套动画（比如孩子 0400/guard.tcp）本身解码是否正常。
     if (const char* dumpPath = getenv("GDXY2_WASDUMP"))
     {
         Log("[WASDUMP] 导出 %s = %d\n", dumpPath, Was::ExportAllWSA(renderer, dumpPath) ? 1 : 0);
@@ -20134,6 +20158,8 @@ int main(int argc,char* argv[])
     if (!InitGameDatabase())
     {
         Log("[DB] 初始化失败: %s\n",GetDatabaseError().c_str());
+        // owner 传 NULL：多开外壳里 SDL 窗口可能是隐藏的 WS_CHILD 子窗口，
+        // 用它当 owner 的模态框会看不到也点不掉（表现为启动卡死）
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"数据库错误",GetDatabaseError().c_str(),nullptr);
         SDL_DestroyRenderer(renderer);
         SDL_DestroyWindow(window);
@@ -20142,6 +20168,9 @@ int main(int argc,char* argv[])
     }
 
     Log("[DB] 数据库初始化成功\n");
+
+    // 同机多开的世界同步：加入 Local\GDXY2_World_v1（没有服务端，命名内核对象由系统托管）。
+    //   失败也不影响单机游玩，只是看不到别的标签。
     g_netAttached = PlayerWorld::Attach();
     Log("[NET] 世界同步 %s（槽位=%d）\n", g_netAttached ? "已加入" : "加入失败（仅单机）",
         PlayerWorld::SlotCount());
@@ -20162,6 +20191,8 @@ int main(int argc,char* argv[])
     if (ListRoles(roles0, 6) && !roles0.empty() && LoadRole(roles0[0].id, role))
     {
         ApplyRoleSpawn(role);
+        // 自检：GDXY2_MAP 的优先级要高于存档地图。ApplyRoleSpawn 会按存档里的「地图」再盖一次，
+        //   这里读完存档后再应用一次，才能用 GDXY2_SKIPLOGIN=1 + GDXY2_MAP=101300 直接开指定图核对。
         if (const char* mp = getenv("GDXY2_MAP"))
         {
             const int envMapId = atoi(mp);
@@ -20183,7 +20214,10 @@ int main(int argc,char* argv[])
         printf("读取角色数据表失败\n");
     }
     bool debugSkipLogin = DEBUG_SKIP_LOGIN;
+    // 自检钩子：GDXY2_SKIPLOGIN=1 跳过登录页直接按存档进游戏（配合 GDXY2_AUTOBATTLE / GDXY2_SHOT 截图核对）
     if (const char* sl = getenv("GDXY2_SKIPLOGIN")) debugSkipLogin = (atoi(sl) != 0);
+    // 多开外壳给每个标签传「用存档里第几个角色」：标签1 → 1，标签2 → 2（--role=N，1 起）
+    //   没传就是 1（双击单开的老行为）。存档里不够 N 个角色就走登录/创建角色页。
     int wantRoleOrdinal = 1;
     for (int i = 1; i < argc; ++i)
     {
@@ -20199,6 +20233,9 @@ int main(int argc,char* argv[])
     }
     Log("[DEBUG] 跳过登录页=%d\n", (int)debugSkipLogin);
     LoginResult loginResult = LOGIN_NONE;
+    // 登录页要显示的待办提示（角色已在线之类），在 LoginScene 建好之后挂上去，
+    //   不用 SDL_ShowSimpleMessageBox：多开外壳里游戏窗口是外壳的 WS_CHILD 子窗口，
+    //   用子窗口当 owner 的模态 MessageBox 在多开时会卡住消息循环（表现为整个程序卡死）。
     std::string loginPendingToast;
     if (debugSkipLogin)
     {
@@ -20210,6 +20247,7 @@ int main(int argc,char* argv[])
             loginRoleId = roles[(size_t)wantRoleOrdinal - 1].id;
             Log("[LOGIN] 跳过登录页，取存档第 %d 个角色 id=%lld（库里共 %d 个）\n",
                 wantRoleOrdinal, loginRoleId, (int)roles.size());
+            // 这个角色已经被别的标签占着 → 不读这份存档，提示后改走登录页创建新角色
             if (!ClaimRoleOnline(loginRoleId))
             {
                 loginPendingToast = "该角色已经在线，请重新创建新角色";
@@ -20226,9 +20264,14 @@ int main(int argc,char* argv[])
                 wantRoleOrdinal, (int)roles.size());
         }
     }
+    // 登录页 BGM（lua 资源/旧资源/声音.lua:19-21 登录音乐() → 地图音乐('if') → music/if.mp3）
+    //   lua 是「先停旧背景乐，再播放(true) 循环」；登录页没有角色设置，音量用默认值。
     auto PlayLoginMusic = [&]() {
-        if (bgm::is_playing()) return;
+        if (bgm::is_playing()) return;              // 已经在播（登录页重开/创建角色来回切）不重头放
         const std::string path = ResDataPathGbk("music\\if.mp3");
+        // ★ 解码缓冲必须活到音乐停止：SDL_RWFromConstMem 直接把这块内存交给 mixer，
+        //   放成局部变量的话函数一返回就释放，解码线程后面读到野指针 → 崩在登录页/没声音。
+        //   （地图音乐 PlayMapMusic 一直用常驻的 mapMusicBuf，所以没这个问题。）
         static std::vector<uint8_t> loginMusicBuf;
         loginMusicBuf.clear();
         std::ifstream in(path.c_str(), std::ios::binary);
@@ -20239,27 +20282,32 @@ int main(int argc,char* argv[])
         }
         loginMusicBuf.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         if (loginMusicBuf.empty()) { Log("[MUSIC] 登录音乐为空 music/if.mp3\n"); return; }
-        bgm::stop();
+        bgm::stop();                                 // lua: _背景音乐:停止()
         if (bgm::play_mp3_from_memory(loginMusicBuf.data(), loginMusicBuf.size()))
             Log("[MUSIC] 登录音乐 music/if.mp3 开始循环播放（%zu 字节）\n", loginMusicBuf.size());
         else
             Log("[MUSIC] 登录音乐 music/if.mp3 播放失败\n");
     };
+    // 登录页：选中的角色也要先占位；被别的客户端占了就提示并退回登录页重新创建
     while (!debugSkipLogin && loginResult != LOGIN_ENTER_GAME)
     {
-        if (!getenv("GDXY2_NOLOGINMUSIC")) PlayLoginMusic();
+        if (!getenv("GDXY2_NOLOGINMUSIC")) PlayLoginMusic();   // 进登录页先放登录 BGM（lua 登录音乐()）
         LoginScene login(renderer);
         if (!loginPendingToast.empty())
         {
-            login.ShowToast(loginPendingToast);
+            login.ShowToast(loginPendingToast);       // 例如「该角色已经在线，请重新创建新角色」
             loginPendingToast.clear();
         }
         bool running = true;
         SDL_Event e;
+        // 登录页/创建角色页也要让外壳标签对上：标题固定「大话西游2 单机版」，
+        //   图标用项目目录 assets\loge.ico（还没选角色，没有英雄头像可用）。
+        //   子进程的标签可能比本窗口晚建好，SetName 会失败 → 每帧重试，成功一次就够。
         bool loginTagSynced = false;
         while(running && !login.IsFinished())
         {
-            UpdateAudioGate();
+            UpdateAudioGate();   // 声音门控（登录页同样只在激活且前台时出声）
+            // 自检：GDXY2_MUSICTRACE=1 每秒打印登录音乐状态（是否在播/是否被门控暂停/音量）
             if (getenv("GDXY2_MUSICTRACE"))
             {
                 static Uint32 lastTrace = 0;
@@ -20280,17 +20328,19 @@ int main(int argc,char* argv[])
             }
             while(SDL_PollEvent(&e))
             {
-                inputs::FixEvent(e);
+                inputs::FixEvent(e);   // 安卓：触摸/鼠标坐标先换算回 800x600 画布
                 if(e.type == SDL_QUIT)
                 {
                     running = false;
                 }
                 login.HandleEvent(e);
             }
+            // 自动更新：后台静默查版本 / 下载（openh 线程里做），这里**不再锁「进入游戏」**。
+            //   旧逻辑把查版本-下载-待重启整段当成阻塞状态，玩家卡在登录页；没网时更是一直进不去。
+            //   现在：连上服务器才检查（无网络时 openh 根本不发版本探测），下载完在游戏内弹窗提示重启。
             if (const char* dbg = getenv("GDXY2_UPDLOG"))
             {
                 (void)dbg;
-#if !defined(GDXY2_ANDROID)
                 static int lastSt = -1;
                 const int st = H264_ExeUpdateState();
                 if (st != lastSt)
@@ -20298,8 +20348,12 @@ int main(int argc,char* argv[])
                     lastSt = st;
                     Log("[UPD] 后台状态=%d（0空闲 1查版本 2下载 3待重启 4失败）%d%%\n", st, H264_ExeUpdatePercent());
                 }
-#endif
             }
+            // ===== 移动端资源增量更新（安卓/iOS）=====
+            //   流程：连 9527 → 取 res_manifest.txt → 比对本地 size → 只下差异文件
+            //   → 落到 /data/data/<包名>/files/assets/... （ExtractAssetTree 只跳过已存在的，
+            //     不会覆盖这里下下来的新图新音频，游戏代码按相对路径直接读到，无需改动）
+            //   进度只更新顶部文案，不锁「进入游戏」：网络慢时不能把玩家堵在登录页。
             if (netupd::Supported())
             {
                 static bool updStarted = false;
@@ -20321,6 +20375,9 @@ int main(int argc,char* argv[])
                                                     ? std::string()
                                                     : std::string(us.text));
                 }
+
+                // 新版 apk 下好后拉起系统安装器。只拉一次；玩家点取消的话，
+                // 下次启动 apk_new 还在本地，会再弹一次但不用重下。
                 static bool apkLaunched = false;
                 if (us.state == netupd::ST_INSTALL && us.apkPath[0] && !apkLaunched)
                 {
@@ -20334,14 +20391,18 @@ int main(int argc,char* argv[])
             SDL_SetRenderDrawColor(renderer,0,0,0,255);
             SDL_RenderClear(renderer);
             login.Render();
-            MaybeSaveFrameShot(renderer);
+            MaybeSaveFrameShot(renderer);    // 自检：登录页也能用 GDXY2_SHOT 截图
             canvas::Composite(renderer);
-            RevealLauncherWindowOnce(window);
+            RevealLauncherWindowOnce(window);   // 首帧就绪：显示多开外壳/游戏窗口
+
+            // 登录页不再自动替换重启：改成「后台下载完 → 进游戏后弹窗提示 → 点确定才重启」。
+            //   （退出时那段 H264_ExeUpdateReady() 兜底还在，直接关游戏也能完成升级。）
         }
         loginResult = login.GetResult();
-        if (loginResult != LOGIN_ENTER_GAME) break;
+        if (loginResult != LOGIN_ENTER_GAME) break;      // 玩家退出登录页
         loginRoleId = login.GetRoleId();
-        if (ClaimRoleOnline(loginRoleId)) break;
+        if (ClaimRoleOnline(loginRoleId)) break;         // 占位成功，进游戏
+        // 占位失败：不弹模态 MessageBox（多开外壳里会卡住消息循环），下一轮登录页挂提示条
         loginPendingToast = "该角色已经在线，请重新创建新角色";
         Log("[LOGIN] 选中的角色 id=%lld 已在线 → 退回登录页并提示\n", loginRoleId);
         loginResult = LOGIN_NONE;
@@ -20358,33 +20419,54 @@ int main(int argc,char* argv[])
         {
             printf("[LOGIN] 没有选中角色（id=%lld），用默认出生点/默认地图\n", loginRoleId);
         }
+
+        // 分辨率切到 ini [Display] 那一档的动作，统一放在 RunGame 开头做（那里也是窗口尺寸/位置的唯一入口）：
+        // 登录页/创建角色/选角页不经过 RunGame，所以它们一直是 640x480。
         RunGame(window, renderer, loginRoleId);
     }
+
+    // 退出前把还没落盘的签名补上（正常退出不该留下"签名比库旧"的状态）
     {
         std::string gErr;
+        // 顺序：先封数值保险箱（它会写库），再签整库摘要，否则签名会落在旧密文上
         if (!SecretVault::FlushNow(&gErr) && !gErr.empty())
             Log("[SECURITY] 退出前封存保险箱失败: %s\n", gErr.c_str());
         gErr.clear();
         if (!ArchiveGuard::FlushNow(&gErr) && !gErr.empty())
             Log("[SECURITY] 退出前重签失败: %s\n", gErr.c_str());
     }
+
+    // 退出世界同步（把自己那个 slot 标成离线，别的客户端立即看不到）
     PlayerWorld::Detach();
-#if !defined(GDXY2_ANDROID)
+
+    // 兜底：在游戏里下载完新版本、又没回登录页就直接退出登录/关游戏的情况。
+    // 此时存档已经落盘（上面那段），这里再替换重启一次，避免"下载完了却没升级"。
     if (H264_ExeUpdateReady())
     {
         Log("[H264] 退出时发现新版本已就绪，执行替换并重启\n");
-        H264_ApplyExeUpdate();
+        H264_ApplyExeUpdate();   // 正常不返回（内部 ExitProcess）
     }
-#endif
+
 
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();
 
-#if !defined(GDXY2_ANDROID)
+    // 停 openh 后台线程、断开服务端、卸载 openh.dll（避免进程被强杀时 DLL 线程写坏状态）
     H264_Shutdown();
+
+    //  多开外壳宿主：本进程的游戏已经退出了，但外壳里还有别的游戏标签在跑。
+    //  进程不能就这么结束 —— 外壳窗口建在本进程里，一起结束会把别的标签也带走。
+    //  这里接着跑外壳自己的消息循环，直到用户把外壳关掉（JcRunShellLoop 返回 0）。
     if (jc == 1)
         JcRunShellLoop();
+
+#if defined(GDXY2_ANDROID)
+    // 安卓：main 返回只是 SDL_main 线程结束，Activity 和进程都还在 ——
+    //   现象就是「画面没了、能看到桌面，但进程没死」，再点桌面图标会复用这个已经跑完的
+    //   native 线程（起来就是残的：没声音、点按钮没反应）。
+    //   收尾（保险箱落盘 / 世界同步下线 / SDL_Quit）都做完了，这里直接结束进程，
+    //   保证下次点图标是干干净净的全新启动。
     Log("[EXIT] 安卓：收尾完成，结束进程 pid=%d\n", (int)getpid());
     fflush(nullptr);
     _exit(0);
