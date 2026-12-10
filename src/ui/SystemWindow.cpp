@@ -10,7 +10,9 @@
 #include "DkLauncher.h"   // JcResizeGameWindow：多开外壳里改分辨率要连外壳一起改
 #include "core/IniConfig.h"   // 分辨率选择写入 gdxy2.ini [Display] Width/Height；多开外壳写 [Launcher] Enable
 #include "ChatBox.h"          // 多开外壳开关切换后的提示（聊天框黄字）
+#if !defined(GDXY2_IOS)
 #include <SDL2/SDL_syswm.h>   // 取游戏窗口的 HWND，交给外壳统一改尺寸
+#endif
 
 #include <algorithm>
 #include <fstream>

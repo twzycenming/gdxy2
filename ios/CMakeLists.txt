@@ -176,6 +176,7 @@ endforeach()
 target_compile_definitions(gdxy2 PRIVATE
     GDXY2_ANDROID=1
     GDXY2_IOS=1
+    UIWindow=GDXY2_IOS_UIWindow
     # 版本串跟 Android.mk 保持一致（服务端 apk_version.txt 比对用；iOS 不走 APK 热更）
     GDXY2_APP_VERSION="1.0.1")
 
