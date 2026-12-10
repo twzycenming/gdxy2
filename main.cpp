@@ -20095,7 +20095,7 @@ int main(int argc,char* argv[])
         SDL_Quit();
         return 1;
     }
-#if defined(GDXY2_ANDROID)
+#if defined(_WIN32) || defined(__WIN32__)
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
     WaitAssetExtract(window, renderer);
     inputs::SetRenderer(renderer);
