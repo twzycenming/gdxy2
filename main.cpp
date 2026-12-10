@@ -1167,7 +1167,8 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
         SDL_Texture* oldMapTexture = nullptr;
         UIManager uiManager;
         // 安卓：物理分辨率由 canvas 等比放大，引擎看到的输出恒为 800x600，布局/判定一律按它算
-#if defined(GDXY2_ANDROID)
+        // iOS：不建固定画布，直接取窗口原生分辨率（铺满整屏，地图不拉伸），和 PC 可缩放窗口同一条路
+#if defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)
         int SCREEN_W = canvas::GAME_W, SCREEN_H = canvas::GAME_H;
 #else
         int SCREEN_W, SCREEN_H;
@@ -19917,6 +19918,10 @@ static void WaitAssetExtract(SDL_Window*, SDL_Renderer*) {}
 
 #if defined(GDXY2_IOS)
 extern "C" void gdxy2_ios_prepare(void);
+extern "C" void gdxy2_ios_log(const char* fmt, ...);
+#define IOS_LOG(...) gdxy2_ios_log(__VA_ARGS__)
+#else
+#define IOS_LOG(...) do {} while (0)
 #endif
 
 int main(int argc,char* argv[])
@@ -20096,11 +20101,24 @@ int main(int argc,char* argv[])
     );
 
     if (!renderer) {
+        IOS_LOG("[sdl] SDL_CreateRenderer 失败: %s\n", SDL_GetError());
         SDL_DestroyWindow(window);
         SDL_Quit();
         return 1;
     }
-#if defined(GDXY2_ANDROID)   // 移动端（安卓 / iOS）：首启解压进度条 + 800x600 固定画布
+#if defined(GDXY2_IOS)
+    {
+        int iw = 0, ih = 0, ow = 0, oh = 0;
+        SDL_GetWindowSize(window, &iw, &ih);
+        SDL_GetRendererOutputSize(renderer, &ow, &oh);
+        IOS_LOG("[sdl] video=%s renderer=%s window=%dx%d drawable=%dx%d\n",
+                SDL_GetCurrentVideoDriver(), SDL_GetRendererName(renderer), iw, ih, ow, oh);
+    }
+#endif
+#if defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)   // 安卓：首启解压进度条 + 800x600 固定画布
+    //   iOS 不建固定画布：真机是 19.5:9 的长条屏，800x600 等比铺满会左右留大黑边（画面很窄），
+    //   非等比拉伸又会把地图/角色拉变形。iOS 直接按窗口原生分辨率渲染（= PC 可缩放窗口那条路），
+    //   UI 按 SCREEN_W/SCREEN_H 自适应布局，地图不拉伸。
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");   // 线性放大，非整数倍不毛边
     WaitAssetExtract(window, renderer);
     inputs::SetRenderer(renderer);   // 之后所有 SDL_GetMouseState 都要按画布换算
@@ -20149,6 +20167,7 @@ int main(int argc,char* argv[])
     }
 
     Log("[DB] 数据库初始化成功\n");
+    IOS_LOG("[db] 初始化成功（存档目录 data/ 已就绪）\n");
     g_netAttached = PlayerWorld::Attach();
     Log("[NET] 世界同步 %s（槽位=%d）\n", g_netAttached ? "已加入" : "加入失败（仅单机）",
         PlayerWorld::SlotCount());
@@ -20344,6 +20363,10 @@ int main(int argc,char* argv[])
             MaybeSaveFrameShot(renderer);
             canvas::Composite(renderer);
             RevealLauncherWindowOnce(window);
+            {   // iOS 诊断：登录页第一帧真的画出去了才算"没黑屏"
+                static int sFirst = 0;
+                if (sFirst < 2) { sFirst++; IOS_LOG("[frame] 登录页第 %d 帧已呈现\n", sFirst); }
+            }
         }
         loginResult = login.GetResult();
         if (loginResult != LOGIN_ENTER_GAME) break;
@@ -20365,6 +20388,7 @@ int main(int argc,char* argv[])
         {
             printf("[LOGIN] 没有选中角色（id=%lld），用默认出生点/默认地图\n", loginRoleId);
         }
+        IOS_LOG("[scene] 进入游戏场景 roleId=%lld\n", (long long)loginRoleId);
         RunGame(window, renderer, loginRoleId);
     }
     {

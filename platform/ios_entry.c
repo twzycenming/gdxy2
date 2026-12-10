@@ -31,6 +31,7 @@
 #include <SDL2/SDL.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <dirent.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -127,6 +128,56 @@ static int try_cwd(const char* what, const char* dir)
     return 1;
 }
 
+// ---------------------------------------------------------------- assets 检查
+// 引擎读资源全是 "assets/data/..." 这种相对路径，所以 cwd 下面必须有一个可用的 assets。
+// 真机上踩过的坑：cwd 里先出现了一个空的 assets 目录（别的阶段 mkdir 出来的），
+// 于是"已存在就跳过软链"的分支把它当成了资源目录 —— 结果所有贴图/模型都读不到，
+// 只剩几行文字，看上去就是"黑屏但顶部有提示"。这里改成按内容抽查，抽查不过就重建。
+static int tree_remove(const char* path)
+{
+    DIR* d = opendir(path);
+    if (!d) return unlink(path);
+    struct dirent* e;
+    char child[IOS_PATH_MAX];
+    while ((e = readdir(d)) != NULL)
+    {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(child, sizeof(child), "%s/%s", path, e->d_name);
+        struct stat st;
+        if (lstat(child, &st) == 0 && S_ISDIR(st.st_mode)) tree_remove(child);
+        else unlink(child);
+    }
+    closedir(d);
+    return rmdir(path);
+}
+
+// 资源是否真的读得到：抽查 assets/loge.ico + assets/data 目录项数
+static int assets_probe_ok(int* dataEntries)
+{
+    struct stat st;
+    FILE* f;
+    DIR* d;
+    int n = 0;
+
+    if (dataEntries) *dataEntries = -1;
+    if (stat("assets", &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+
+    f = fopen("assets/loge.ico", "rb");
+    if (!f) return 0;
+    fclose(f);
+
+    d = opendir("assets/data");
+    if (d)
+    {
+        struct dirent* e;
+        while ((e = readdir(d)) != NULL)
+            if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) ++n;
+        closedir(d);
+    }
+    if (dataEntries) *dataEntries = n;
+    return n > 0;
+}
+
 // ---------------------------------------------------------------- 入口
 void gdxy2_ios_prepare(void)
 {
@@ -178,12 +229,29 @@ void gdxy2_ios_prepare(void)
     if (base)
     {
         struct stat st;
+        int entries = -1;
+        int okAssets = assets_probe_ok(&entries);
+
         if (lstat("assets", &st) == 0)
         {
-            gdxy2_ios_log("[assets] 已存在，跳过软链\n");
+            gdxy2_ios_log("[assets] 已存在 类型=%c 抽查=%s assets/data 条目=%d\n",
+                          S_ISLNK(st.st_mode) ? 'L' : (S_ISDIR(st.st_mode) ? 'D' : 'F'),
+                          okAssets ? "可用" : "不可用", entries);
         }
         else
         {
+            gdxy2_ios_log("[assets] 不存在（待建软链）\n");
+        }
+
+        if (!okAssets)
+        {
+            // 有残留（常是空目录或半截解包目录）：清掉再建软链，否则一路黑屏
+            if (lstat("assets", &st) == 0)
+            {
+                int r = tree_remove("assets");
+                gdxy2_ios_log("[assets] 清理残留 %s rc=%d\n", r == 0 ? "成功" : "失败", r);
+            }
+
             char target[IOS_PATH_MAX];
             snprintf(target, sizeof(target), "%sassets", base);
             if (symlink(target, "assets") == 0)
@@ -200,6 +268,10 @@ void gdxy2_ios_prepare(void)
                     if (chdir(base) == 0) gdxy2_ios_log("[assets] 回退到包内目录\n");
                 }
             }
+
+            entries = -1;
+            gdxy2_ios_log("[assets] 重建后抽查=%s assets/data 条目=%d\n",
+                          assets_probe_ok(&entries) ? "可用" : "不可用", entries);
         }
     }
 
