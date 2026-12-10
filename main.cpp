@@ -20495,14 +20495,13 @@ int main(int argc,char* argv[])
     // 停 openh 后台线程、断开服务端、卸载 openh.dll（避免进程被强杀时 DLL 线程写坏状态）
 #if !defined(GDXY2_ANDROID)
     H264_Shutdown();
-#endif
+
     //  多开外壳宿主：本进程的游戏已经退出了，但外壳里还有别的游戏标签在跑。
     //  进程不能就这么结束 —— 外壳窗口建在本进程里，一起结束会把别的标签也带走。
     //  这里接着跑外壳自己的消息循环，直到用户把外壳关掉（JcRunShellLoop 返回 0）。
     if (jc == 1)
         JcRunShellLoop();
 
-#if defined(GDXY2_ANDROID)
     // 安卓：main 返回只是 SDL_main 线程结束，Activity 和进程都还在 ——
     //   现象就是「画面没了、能看到桌面，但进程没死」，再点桌面图标会复用这个已经跑完的
     //   native 线程（起来就是残的：没声音、点按钮没反应）。
