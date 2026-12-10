@@ -92,13 +92,12 @@ const std::string& HomeDir()
     static std::string dir;
     if (dir.empty()) {
 #if defined(GDXY2_IOS)
-        // iOS 没有 /proc，$HOME 是"沙箱容器根"，系统不允许在里面新建条目。
-        // 所以这里直接给可写目录 Documents/gdxy2 —— 和 ios_entry.c 设的 cwd 是同一个，
-        // 所有"exe 同目录"派生出来的路径（ini / 日志 / 存档）才建得出来。
-        const char* home = ::getenv("HOME");
-        const std::string h = home ? std::string(home) : std::string("/tmp");
-        ::mkdir((h + "/Documents").c_str(), 0775);
-        dir = h + "/Documents/gdxy2";
+        // 【iOS】没有 /proc/self/cmdline：固定落到沙箱 $HOME/Documents/gdxy2（App 可写区，不会被系统清理，
+        //   也不是“容器根”这种不允许新建条目的位置）。此前回退成 $HOME 会把 CWD 顶到容器根，mkdir("data") 必然失败。
+        const char* h = ::getenv("HOME");
+        std::string base = h ? std::string(h) : std::string("/tmp");
+        ::mkdir((base + "/Documents").c_str(), 0775);
+        dir = base + "/Documents/gdxy2";
         ::mkdir(dir.c_str(), 0775);
         ::mkdir((dir + "/data").c_str(), 0775);
         while (!dir.empty() && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
