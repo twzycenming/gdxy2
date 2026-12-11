@@ -50,10 +50,13 @@ private:
     void DrawStaticIcons();
     void DrawText();
     void DrawSmallButtonLabel(const WasButton& btn, const std::string& text);
+    // 移动端安全区：整条信息栏整体右移/下移，避开刘海与圆角（PC/安卓偏移恒为 0）
+    void ApplySafeOffset();
 
 private:
     SDL_Renderer* r_ = nullptr;
     int screenW_ = 0, screenH_ = 0;
+    int offX_ = 0, offY_ = 0;   // 安全区偏移（绘制与命中判定都要加）
 
     Was bg_;
     Was shortcutIcon_;

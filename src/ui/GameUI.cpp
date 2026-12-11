@@ -1,6 +1,7 @@
 #include "GameUI.h"
 #include "ChatBox.h"
 #include "ChatChannel.h"
+#include "MobileSafeArea.hpp"
 #include "TextRender.h"
 #include "UiDraw.h"
 #include "utils.hpp"
@@ -82,12 +83,16 @@ bool GameUI::Init(SDL_Renderer* r,int screenW,int screenH)
         259,288,317
     };
     memcpy(offsetX,temp,sizeof(temp));
+    // 移动端安全区：iPhone 横屏时左右被刘海/圆角吃掉，右侧按钮整体左移、底部整体上移，
+    //   PC/安卓 SafeRight()/SafeBottom() 恒为 0，坐标与原来完全一致。
+    const int safeR = ui::SafeRight();
+    const int safeB = ui::SafeBottom();
     const int offsetY = 29;
     for(int i=0;i<HERO_COUNT;i++)
     {
-        heroes[i]->SetPosition(SCREEN_W-offsetX[i],SCREEN_H-offsetY);
+        heroes[i]->SetPosition(SCREEN_W-offsetX[i]-safeR,SCREEN_H-offsetY-safeB);
     }
-    huabt.SetPosition(50,SCREEN_H-28);
+    huabt.SetPosition(50+ui::SafeLeft(),SCREEN_H-28-safeB);
     // Ui1.Load(renderer,ResFindPath("4CBA51E2.was").c_str());
     // 旧的底部输入条底图 Ui2（assets/4903E832.was，800x42）已废弃：
     //   lua 底部条只有 25 高、且是 gires4 经典红木三分拉伸，Ui2 的 42 高黑条会把
@@ -110,7 +115,7 @@ bool GameUI::Init(SDL_Renderer* r,int screenW,int screenH)
     LoadChannelSprites();
     // 表情按钮（lua 按钮栏.lua:151，紧挨最左「人物」小人）
     LoadEmoteButton();
-    statusBar.Init(renderer,SCREEN_W,SCREEN_H);
+    statusBar.Init(renderer,SCREEN_W-ui::SafeRight(),SCREEN_H);
     infoBar.Init(renderer, SCREEN_W, SCREEN_H);
     return true;
 }
@@ -145,7 +150,7 @@ void GameUI::Update()
 void GameUI::Render(bool battleMode)
 {
     battleMode_ = battleMode;
-    statusBar.SetScreenSize(SCREEN_W, SCREEN_H);
+    statusBar.SetScreenSize(SCREEN_W - ui::SafeRight(), SCREEN_H);
     statusBar.Render(battleMode);
     if(battleMode)
         RenderBattle();
@@ -254,14 +259,18 @@ void GameUI::Resize(int w,int h)
 {
     SCREEN_W = w;
     SCREEN_H = h;
-    statusBar.SetScreenSize(w, h);
+    // 移动端安全区（PC/安卓为 0，坐标不变）：右侧按钮左移、底部上移、左侧控件右移
+    const int safeR = ui::SafeRight();
+    const int safeB = ui::SafeBottom();
+    // 右上角状态栏：把可用宽度减掉右侧内缩，右对齐的坐标整体左移，避开圆角/刘海
+    statusBar.SetScreenSize(w - safeR, h);
     infoBar.SetScreenSize(w, h);
     const int offsetY = 29;
     for(int i=0;i<HERO_COUNT;i++)
     {
-        heroes[i]->SetPosition(SCREEN_W-offsetX[i],SCREEN_H-offsetY);
+        heroes[i]->SetPosition(SCREEN_W-offsetX[i]-safeR,SCREEN_H-offsetY-safeB);
     }
-    huabt.SetPosition(50,SCREEN_H-28);
+    huabt.SetPosition(50+ui::SafeLeft(),SCREEN_H-28-safeB);
     LayoutEmoteButton();
     LayoutChannelButton();
 }
@@ -388,7 +397,8 @@ void GameUI::LayoutChannelButton()
     if (h <= 0) h = 25;
 
     // lua 输入区域 = 屏幕底部 25 高（快速工具栏/底图.tcp 323x25），频道按钮 在 (0,0)
-    channelbt.SetBounds(0, SCREEN_H - h, w, h);
+    //   移动端：最左侧是刘海/圆角死区，整体右移 SafeLeft()、上移 SafeBottom()（PC/安卓为 0）
+    channelbt.SetBounds(ui::SafeLeft(), SCREEN_H - h - ui::SafeBottom(), w, h);
     if (channelMenuOpen_) LayoutChannelMenu();
 }
 
@@ -568,8 +578,8 @@ void GameUI::LayoutEmoteButton()
     //   绘制位置 = 矩形 + 帧 key（Was 默认 FrameKey 锚点会对到该点）。
     emoteBtnRect_.w = f->width;
     emoteBtnRect_.h = f->height;
-    emoteBtnRect_.x = (SCREEN_W - 323) - f->width;
-    emoteBtnRect_.y = SCREEN_H - 24;
+    emoteBtnRect_.x = (SCREEN_W - 323 - ui::SafeRight()) - f->width;
+    emoteBtnRect_.y = SCREEN_H - 24 - ui::SafeBottom();
 }
 
 void GameUI::UpdateEmoteButton()

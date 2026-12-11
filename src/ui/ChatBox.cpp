@@ -10,6 +10,7 @@
 
 #include "ChatBox.h"
 #include "InputScale.h"
+#include "MobileSafeArea.hpp"
 #include "ui/UiDraw.h"
 #include "TextRender.h"
 #include "utils.hpp"
@@ -295,8 +296,10 @@ void ChatBox::LayoutRects()
 
     if (!moved_)
     {
-        panel_.x = 0;
-        panel_.y = screenH_ - 25 - panelH_;
+        // 移动端：面板贴左下角，但最左/最下是刘海与圆角死区，整体右移 SafeLeft()、上移 SafeBottom()
+        //   （PC/安卓两者恒为 0，坐标与原来一致）
+        panel_.x = ui::SafeLeft();
+        panel_.y = screenH_ - 25 - panelH_ - ui::SafeBottom();
     }
     if (panel_.y < 22) panel_.y = 22;
     if (panel_.y + panel_.h > screenH_ - 2) panel_.y = screenH_ - 2 - panel_.h;

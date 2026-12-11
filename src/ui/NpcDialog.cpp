@@ -199,6 +199,7 @@ bool NpcDialog::Init(SDL_Renderer* r, int screenW, int screenH)
     r_ = r;
     screenW_ = screenW;
     screenH_ = screenH;
+    PickAvatarArea();
 
     base_ = LoadWas(r, "gires2/0x768937BB.tcp");
     if (base_)
@@ -244,7 +245,21 @@ void NpcDialog::Resize(int screenW, int screenH)
 {
     screenW_ = screenW;
     screenH_ = screenH;
+    PickAvatarArea();
     if (open_) Layout();
+}
+
+// 头像区高度：lua 原典是 350（窗口 534x768 那一套，PC 上 800x600 也够用）。
+//   iOS 真机横屏只有 ~390 像素高，350 + 144 的窗体根本放不下 —— 正文和选项会被切在屏幕外，
+//   看起来就是"对话框靠下、看不见内容"。所以短屏时把头像区压到 150（整窗约 294，完整可见），
+//   宽屏/PC 一律维持 350。只有 iOS 走这条分支，安卓仍是 800x600 固定画布的原样布局。
+void NpcDialog::PickAvatarArea()
+{
+#if defined(GDXY2_IOS)
+    avatarArea_ = (screenH_ < 560) ? 150 : 350;
+#else
+    avatarArea_ = 350;
+#endif
 }
 
 void NpcDialog::ReleaseAvatar()
@@ -424,15 +439,20 @@ void NpcDialog::Layout()
     formH_ = std::max(144, need2 > 144 ? need2 : 144);
     (void)need;
 
-    rect_.h = 350 + formH_;
+    rect_.h = avatarArea_ + formH_;
 
     // 768 那套位置在当前屏幕里放不下时（y 为负 = 头像会被裁掉），
     // 改成按实际窗高居中、底部照样留 100
     if (rect_.y < 0)
     {
-        const int alt = (screenH_ - (350 + formH_) - 100) / 2;
+        const int alt = (screenH_ - (avatarArea_ + formH_) - 100) / 2;
         rect_.y = alt > 0 ? alt : 0;
     }
+
+#if defined(GDXY2_IOS)
+    // iOS：短横屏上加 100 的底部留白会把窗口顶出屏幕，直接按实际窗高居中
+    rect_.y = (screenH_ - rect_.h) / 2;
+#endif
 
     // 越界保护（lua 按 800x600 写死，这里只防跑出屏幕）
     if (rect_.x < 0) rect_.x = 0;
@@ -440,11 +460,11 @@ void NpcDialog::Layout()
     if (rect_.x + rect_.w > screenW_) rect_.x = std::max(0, screenW_ - rect_.w);
     if (rect_.y + rect_.h > screenH_) rect_.y = std::max(0, screenH_ - rect_.h);
 
-    // 关闭按钮：创建关闭按钮1(-5,357) → x = 534-25+(-5) = 504，y = 357
+    // 关闭按钮：创建关闭按钮1(-5,357) → x = 534-25+(-5) = 504，y = 头像区 + 7
     if (closeBtn_)
     {
         const SDL_Rect& cr = closeBtn_->GetRect();
-        closeBtn_->SetBounds(rect_.x + 504, rect_.y + 357,
+        closeBtn_->SetBounds(rect_.x + 504, rect_.y + avatarArea_ + 7,
                              cr.w > 0 ? cr.w : 25, cr.h > 0 ? cr.h : 25);
     }
 
@@ -455,7 +475,7 @@ void NpcDialog::LayoutMenu()
 {
     // 列表 置坐标(10, 正文高 + 10)（相对窗体），行高 18，列 0 / 275
     const int listX = rect_.x + 10;
-    const int listY = rect_.y + 350 + textH_ + 10;
+    const int listY = rect_.y + avatarArea_ + textH_ + 10;
 
     for (size_t i = 0; i < items_.size() && i < btnList_.size(); ++i)
     {
@@ -578,7 +598,7 @@ bool NpcDialog::HitWidget(int mx, int my) const
 
 bool NpcDialog::HitLink(int mx, int my, std::string* out) const
 {
-    SDL_Rect box = { rect_.x + 10, rect_.y + 350 + 10, 500, std::max(1, textH_) };
+    SDL_Rect box = { rect_.x + 10, rect_.y + avatarArea_ + 10, 500, std::max(1, textH_) };
     if (!InRect(box, mx, my)) return false;
     std::string cb;
     if (!text_.HitLink(mx - box.x, my - box.y, &cb) || cb.empty()) return false;
@@ -600,29 +620,29 @@ void NpcDialog::Render()
 {
     if (!open_ || !r_) return;
 
-    // ① 头像：spr:置中心(0, spr.高度-350) → 底边贴窗体上沿、左边贴窗口左边
+    // ① 头像：spr:置中心(0, spr.高度-头像区) → 底边贴窗体上沿、左边贴窗口左边
     if (avatar_)
     {
-        SDL_Rect clip = { rect_.x, rect_.y, 534, 350 };
+        SDL_Rect clip = { rect_.x, rect_.y, 534, avatarArea_ };
         SDL_RenderSetClipRect(r_, &clip);
-        SDL_Rect dst = { rect_.x + 0, rect_.y + 350 - avatarH_, avatarW_, avatarH_ };
+        SDL_Rect dst = { rect_.x + 0, rect_.y + avatarArea_ - avatarH_, avatarW_, avatarH_ };
         SDL_RenderCopy(r_, avatar_, nullptr, &dst);
         SDL_RenderSetClipRect(r_, nullptr);
     }
 
     // ② 窗体底图拉伸（lua 取拉伸精灵_高度('gires2/0x768937BB.tcp', zg)）
-    if (base_) DrawStretch(r_, base_, rect_.x, rect_.y + 350, 534, formH_);
+    if (base_) DrawStretch(r_, base_, rect_.x, rect_.y + avatarArea_, 534, formH_);
     else
     {
-        UiDraw::Fill(r_, rect_.x, rect_.y + 350, 534, formH_, 20, 18, 14, 235);
-        UiDraw::Frame(r_, rect_.x, rect_.y + 350, 534, formH_, 187, 165, 75, 255);
+        UiDraw::Fill(r_, rect_.x, rect_.y + avatarArea_, 534, formH_, 20, 18, 14, 235);
+        UiDraw::Frame(r_, rect_.x, rect_.y + avatarArea_, 534, formH_, 187, 165, 75, 255);
     }
 
     // ③ 正文（文本控件 (10,10,500,100) 相对窗体）
     {
-        SDL_Rect clip = { rect_.x + 10, rect_.y + 350 + 10, 500, std::max(1, textH_) };
+        SDL_Rect clip = { rect_.x + 10, rect_.y + avatarArea_ + 10, 500, std::max(1, textH_) };
         SDL_RenderSetClipRect(r_, &clip);
-        text_.Draw(r_, rect_.x + 10, rect_.y + 350 + 10);
+        text_.Draw(r_, rect_.x + 10, rect_.y + avatarArea_ + 10);
         SDL_RenderSetClipRect(r_, nullptr);
     }
 

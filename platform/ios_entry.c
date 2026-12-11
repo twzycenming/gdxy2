@@ -349,3 +349,102 @@ void gdxy2_ios_prepare(void)
     if (pref) SDL_free(pref);
     if (base) SDL_free(base);
 }
+
+// ---------------------------------------------------------------- 视图尺寸自愈
+//  iOS 弹出软键盘时，UIKit 会把根视图压小并让 SDL 发一次 RESIZED。SDL 跟着改
+//  窗口/drawable 尺寸，而游戏这边固定用启动时的 SCREEN_W/H 布局（19.5:9 的横屏），
+//  于是整幅画面被"顶"到上半屏、下半截被键盘盖住 —— 用户看到的就是"输入法把游戏画面顶起来"。
+//  这里不改 SDL，也不管键盘，只把视图框强行掰回窗口 bounds：键盘就只是浮在画面之上，
+//  不再参与布局，游戏画面保持原样。
+//  用 objc 运行时（C 接口）实现，本文件仍是 .c，不引入 Objective-C 语法。
+#if defined(__APPLE__)
+#include <objc/objc.h>
+#include <objc/runtime.h>
+#include <objc/message.h>
+
+// 与 64 位 iOS 上的 CGRect 内存布局一致：origin.x, origin.y, size.width, size.height
+typedef struct { double x, y, w, h; } gdxy_cgrect;
+
+static id gdxy_uicall0(id obj, const char* sel)
+{
+    if (!obj) return NULL;
+    return ((id (*)(id, SEL))objc_msgSend)(obj, sel_registerName(sel));
+}
+
+// 返回 1 表示做了修正
+int gdxy2_ios_keep_view_fullscreen(void)
+{
+    static int logs = 0;
+    id app = gdxy_uicall0((id)objc_getClass("UIApplication"), "sharedApplication");
+    if (!app) return 0;
+    id win = gdxy_uicall0(app, "keyWindow");
+    if (!win)
+    {
+        id arr = gdxy_uicall0(app, "windows");
+        if (arr)
+            win = ((id (*)(id, SEL, unsigned long))objc_msgSend)(arr, sel_registerName("objectAtIndex:"), 0);
+    }
+    if (!win) return 0;
+
+    gdxy_cgrect b = ((gdxy_cgrect (*)(id, SEL))objc_msgSend)(win, sel_registerName("bounds"));
+    id vc = gdxy_uicall0(win, "rootViewController");
+    id v  = vc ? gdxy_uicall0(vc, "view") : NULL;
+    if (!v) return 0;
+    gdxy_cgrect f = ((gdxy_cgrect (*)(id, SEL))objc_msgSend)(v, sel_registerName("frame"));
+
+    double dx = f.x - b.x, dy = f.y - b.y, dw = f.w - b.w, dh = f.h - b.h;
+    if (dx > -1.0 && dx < 1.0 && dy > -1.0 && dy < 1.0 &&
+        dw > -1.0 && dw < 1.0 && dh > -1.0 && dh < 1.0)
+        return 0;                                   // 已经和窗口一致，不动
+
+    if (logs < 12)
+    {
+        gdxy2_ios_log("[view] 视图 %.0fx%.0f@%.0f,%.0f 与窗口 %.0fx%.0f@%.0f,%.0f 不符，按窗口尺寸复原\n",
+                      f.w, f.h, f.x, f.y, b.w, b.h, b.x, b.y);
+        ++logs;
+    }
+    ((void (*)(id, SEL, gdxy_cgrect))objc_msgSend)(v, sel_registerName("setFrame:"), b);
+    return 1;
+}
+
+// ---------------------------------------------------------------- 安全区
+//  刘海屏横屏时，安全区是左（或右）约 44~59pt，四角圆角约 10~20pt。
+//  游戏 HUD 有些控件是死贴屏幕边缘（信息栏在 (0,0)、底部按钮行贴右下、
+//  聊天面板贴左下），落在这些区域里就既看不见也点不到。
+//  这里把 UIKit 的真实 safeAreaInsets 读出来（单位 pt，正好等于 SDL 窗口坐标像素，
+//  因为 iOS 上 SDL_GetWindowSize 返回的是 pt），交给游戏做内缩。
+typedef struct { double top, left, bottom, right; } gdxy_uiedgeinsets;
+
+int gdxy2_ios_safe_area(double* l, double* r, double* t, double* b)
+{
+    if (!l || !r || !t || !b) return 0;
+    id app = gdxy_uicall0((id)objc_getClass("UIApplication"), "sharedApplication");
+    if (!app) return 0;
+    id win = gdxy_uicall0(app, "keyWindow");
+    if (!win)
+    {
+        id arr = gdxy_uicall0(app, "windows");
+        if (arr)
+            win = ((id (*)(id, SEL, unsigned long))objc_msgSend)(arr, sel_registerName("objectAtIndex:"), 0);
+    }
+    if (!win) return 0;
+    id vc = gdxy_uicall0(win, "rootViewController");
+    id v  = vc ? gdxy_uicall0(vc, "view") : NULL;
+    if (!v) return 0;
+
+    SEL selInsets = sel_registerName("safeAreaInsets");
+    BOOL has = ((BOOL (*)(id, SEL, SEL))objc_msgSend)(v, sel_registerName("respondsToSelector:"), selInsets);
+    if (!has) return 0;
+
+    gdxy_uiedgeinsets ins = ((gdxy_uiedgeinsets (*)(id, SEL))objc_msgSend)(v, selInsets);
+    if (ins.left < 0) ins.left = 0;
+    if (ins.right < 0) ins.right = 0;
+    if (ins.top < 0) ins.top = 0;
+    if (ins.bottom < 0) ins.bottom = 0;
+    *l = ins.left;
+    *r = ins.right;
+    *t = ins.top;
+    *b = ins.bottom;
+    return 1;
+}
+#endif

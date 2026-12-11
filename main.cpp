@@ -13,6 +13,11 @@
 #if defined(GDXY2_IOS)
 extern "C" void gdxy2_ios_log(const char* fmt, ...);
 #define IOS_LOG(...) gdxy2_ios_log(__VA_ARGS__)
+// 兜底把 UIWindow/rootViewController.view 掰回全屏 bounds：
+//   输入法弹出时 UIKit 会把 view 往上顶（画面被压缩、UI 位移），这个函数负责拉回来。
+extern "C" int  gdxy2_ios_keep_view_fullscreen(void);
+// 读取真实安全区（刘海/圆角），返回 1 表示拿到有效值。
+extern "C" int  gdxy2_ios_safe_area(double* l, double* r, double* t, double* b);
 #else
 #define IOS_LOG(...) do {} while (0)
 #endif
@@ -174,6 +179,7 @@ extern "C" void gdxy2_ios_log(const char* fmt, ...);
 #include "ui/SpeechBubble.h"
 #include "ui/NoticeWindow.h"    // 中央系统提示弹窗（lua 界面\窗口\界面\提示窗口.lua）
 #include "ui/UiDraw.h"
+#include "ui/MobileSafeArea.hpp"   // 移动端 HUD 安全区内缩（PC/安卓恒为 0）
 #include "ShopWindow.h"
 #include "BuyWindow.h"      // 确认购买（lua 界面\窗口\商城\确定购买.lua）
 #include "core/ItemStore.hpp"   // 物品表 / 账户仙玉
@@ -13887,6 +13893,19 @@ std::function<void()> openDivineFn;
                     }
                 }
             }
+            #if defined(GDXY2_IOS)
+            // 键盘/安全区自愈：UIKit 弹键盘时可能延后几帧才改视图框（不一定再发 RESIZED），
+            //   每 0.5 秒对一次窗口 bounds，保证游戏画面始终铺满，键盘只浮在上面不顶画面。
+            {
+                static Uint32 lastHeal = 0;
+                const Uint32 nowT = SDL_GetTicks();
+                if (nowT - lastHeal >= 500)
+                {
+                    lastHeal = nowT;
+                    gdxy2_ios_keep_view_fullscreen();
+                }
+            }
+#endif
             while (SDL_PollEvent(&e))
             {
                 inputs::FixEvent(e);   // 安卓：触摸/鼠标坐标先换算回 800x600 画布
@@ -14054,6 +14073,9 @@ std::function<void()> openDivineFn;
                         //   键盘收起后自动恢复，地图与 UI 坐标不受影响。
                         IOS_LOG("[wnd] 忽略尺寸变化 %dx%d（保持 %dx%d）\n",
                                 e.window.data1, e.window.data2, SCREEN_W, SCREEN_H);
+                        // 光忽略事件不够：UIKit 已经把视图压小了，画面会被顶到上半屏。
+                        // 这里把视图框掰回窗口 bounds，键盘就只是浮在画面上，不再参与布局。
+                        gdxy2_ios_keep_view_fullscreen();
 #else
                         // 安卓：data1/data2 是物理分辨率（如 1080x2400），画布恒 800x600，
                         //       拿它覆盖布局尺寸会把所有 UI/判定坐标冲乱
@@ -20133,6 +20155,33 @@ int main(int argc,char* argv[])
         SDL_GetRendererOutputSize(renderer, &ow, &oh);
         IOS_LOG("[sdl] video=%s renderer=%s window=%dx%d drawable=%dx%d\n",
                 SDL_GetCurrentVideoDriver(), rname, iw, ih, ow, oh);
+
+        // 移动端 HUD 安全区：iPhone 横屏时刘海在左（或右）、四角是圆角，
+        //   贴边控件既看不见也点不到。这里取真实 safeAreaInsets（UIKit 给的 pt 值，
+        //   已按屏幕点密度换算成像素），拿不到就按屏幕短边兜底估算。
+        {
+            double sl = 0, sr = 0, st = 0, sb = 0;
+            int pl = 0, pr = 0, pt = 0, pb = 0;
+            if (gdxy2_ios_safe_area(&sl, &sr, &st, &sb))
+            {
+                pl = (int)(sl + 0.5);
+                pr = (int)(sr + 0.5);
+                pt = (int)(st + 0.5);
+                pb = (int)(sb + 0.5);
+            }
+            const int shortSide = (iw < ih ? iw : ih);
+            if (pl <= 0 && pr <= 0)   // 兜底：短边 <= 500 认为是手机，左右各让 44
+            {
+                if (shortSide <= 500) { pl = 44; pr = 44; }
+            }
+            if (shortSide <= 500)
+            {
+                if (pb < 8) pb = 8;
+                if (pt < 4) pt = 4;
+            }
+            ui::SetSafeInsets(pl, pr, pt, pb);
+            IOS_LOG("[safe] 内缩 左=%d 右=%d 上=%d 下=%d (窗口 %dx%d)\n", pl, pr, pt, pb, iw, ih);
+        }
     }
     // 数据表自检：这些表都是全局对象、在 main() 之前就构造了，那时 cwd 还没切到可写目录，
     //   读不到就会被缓存成空表（地图名空白 / 没地图音乐 / 固定 NPC 全丢 / 装备栏 0 部位）。

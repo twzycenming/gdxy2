@@ -1,5 +1,6 @@
 #include "InfoBar.h"
 #include "InputScale.h"
+#include "MobileSafeArea.hpp"
 
 #include <cstdio>
 #include <fstream>
@@ -57,11 +58,13 @@ bool InfoBar::Init(SDL_Renderer* renderer, int screenW, int screenH)
     assistBtn_.Init(r_, ResDataPathGbk("gires4/经典红木/元件按钮/小按钮.tcp").c_str());
     partnerBtn_.Init(r_, ResDataPathGbk("gires4/经典红木/元件按钮/小按钮.tcp").c_str());
 
-    mapBtn_.SetBounds(108, 25, 11, 11);
-    worldBtn_.SetBounds(112, 13, 11, 11);
-    mallBtn_.SetBounds(140, 0, 32, 32);
-    assistBtn_.SetBounds(21, 41, 20, 17);
-    partnerBtn_.SetBounds(1, 41, 20, 17);
+    ApplySafeOffset();   // 先算偏移，再设按钮坐标（命中判定用同一套坐标）
+
+    mapBtn_.SetBounds(108+offX_, 25+offY_, 11, 11);
+    worldBtn_.SetBounds(112+offX_, 13+offY_, 11, 11);
+    mallBtn_.SetBounds(140+offX_, 0+offY_, 32, 32);
+    assistBtn_.SetBounds(21+offX_, 41+offY_, 20, 17);
+    partnerBtn_.SetBounds(1+offX_, 41+offY_, 20, 17);
 
     mapBtn_.OnClick = [this]() { if (OnOpenMiniMap) OnOpenMiniMap(); };
     worldBtn_.OnClick = [this]() { if (OnOpenWorldMap) OnOpenWorldMap(); };
@@ -80,6 +83,14 @@ void InfoBar::SetScreenSize(int w, int h)
 {
     screenW_ = w;
     screenH_ = h;
+}
+
+// 移动端安全区偏移：iPhone 横屏左上角被刘海/圆角遮挡，整条信息栏往右下挪一点。
+//   PC 与安卓 ui::SafeLeft()/SafeTop() 恒为 0，坐标与原来完全一致。
+void InfoBar::ApplySafeOffset()
+{
+    offX_ = ui::SafeLeft();
+    offY_ = ui::SafeTop();
 }
 
 void InfoBar::SetWorld(int mapId, const std::string& mapName, int tileX, int luaTileY)
@@ -104,9 +115,9 @@ void InfoBar::Render()
     if (!r_) return;
 
     if (bg_.GetFrame(0))
-        bg_.Render(r_, 0, 0);
+        bg_.Render(r_, offX_, offY_);
     else
-        UiDraw::Fill(r_, 0, 0, 139, 53, 18, 18, 18, 210);
+        UiDraw::Fill(r_, offX_, offY_, 139, 53, 18, 18, 18, 210);
 
     DrawText();
     DrawStaticIcons();
@@ -132,12 +143,12 @@ void InfoBar::DrawText()
     st.shadow = true;
 
     const std::string name = mapName_.empty() ? "未知" : mapName_;
-    SDL_Rect nameBox = { 38, 6, 66, 16 };
+    SDL_Rect nameBox = { 38+offX_, 6+offY_, 66, 16 };
     TextRender::Get().DrawIn(name, nameBox, st);
 
     char coord[64];
     snprintf(coord, sizeof(coord), "%d,%d", tileX_, tileY_);
-    SDL_Rect coordBox = { 38, 24, 66, 18 };
+    SDL_Rect coordBox = { 38+offX_, 24+offY_, 66, 18 };
     TextRender::Get().DrawIn(coord, coordBox, st);
 }
 
@@ -145,9 +156,9 @@ void InfoBar::DrawStaticIcons()
 {
     if (!r_) return;
     if (shortcutIcon_.GetFrame(0))
-        shortcutIcon_.Render(r_, 116, 1);
+        shortcutIcon_.Render(r_, 116+offX_, 1+offY_);
     if (infoIcon_.GetFrame(0))
-        infoIcon_.Render(r_, 122, 1);
+        infoIcon_.Render(r_, 122+offX_, 1+offY_);
 }
 
 void InfoBar::DrawSmallButtonLabel(const WasButton& btn, const std::string& text)
@@ -176,8 +187,8 @@ void InfoBar::RenderTip()
     else if (mallBtn_.HitTest(mx, my))  tip = "游戏商城";
     else if (assistBtn_.HitTest(mx, my)) tip = "召唤账号其他角色";
     else if (partnerBtn_.HitTest(mx, my)) tip = "邀请伙伴加入";
-    else if (mx >= 116 && mx < 127 && my >= 1 && my < 12) tip = "快捷键";
-    else if (mx >= 122 && mx < 136 && my >= 1 && my < 36) tip = "信息";
+    else if (mx >= 116+offX_ && mx < 127+offX_ && my >= 1+offY_ && my < 12+offY_) tip = "快捷键";
+    else if (mx >= 122+offX_ && mx < 136+offX_ && my >= 1+offY_ && my < 36+offY_) tip = "信息";
 
     if (tip.empty()) return;
 

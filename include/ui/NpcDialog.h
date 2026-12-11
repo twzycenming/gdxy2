@@ -68,7 +68,7 @@ public:
     const std::string& Talk() const { return talk_; }
     int  MenuCount() const { return (int)items_.size(); }
     int  AvatarId() const { return avatarId_; }
-    int  WindowHeight() const { return 350 + formH_; }
+    int  WindowHeight() const { return avatarArea_ + formH_; }
     bool HasOptions() const { return !items_.empty(); }
     const SDL_Rect& Rect() const { return rect_; }
     int  ClickCount() const { return clickCount_; }        // 自测：点过几次选项
@@ -105,6 +105,7 @@ protected:
 private:
 
     void Layout();
+    void PickAvatarArea();   // 按屏幕高度选头像区高度（iOS 短横屏 150，其余 350）
     void LayoutMenu();
     void LoadAvatar(int avatarId);
     void ReleaseAvatar();
@@ -117,7 +118,8 @@ private:
     bool open_ = false;
     Uint32 openTick_ = 0;                // 开窗时刻：用来吃掉「打开它的那次点击」的余波
 
-    SDL_Rect rect_{ 0, 0, 0, 0 };        // 整个窗口（534 x (350+窗体高)）
+    SDL_Rect rect_{ 0, 0, 0, 0 };        // 整个窗口（534 x (头像区+窗体高)）
+    int      avatarArea_ = 350;          // 头像区高度：lua 是 350；iOS 短横屏压到 150，否则正文/选项落屏幕外
     int      formH_ = 144;               // 窗体控件高度
     int      textH_ = 0;                 // 正文实际高度
 
