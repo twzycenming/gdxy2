@@ -291,6 +291,58 @@ void gdxy2_ios_prepare(void)
         }
     }
 
+    // ---- data/tables 软链：游戏的数据表（地图名 / 地图音乐 / 地图 NPC 表…） ----
+    //  GameData 找表的顺序是 ExeDir() + "/data/tables/<x>.dat"，其次 "data/tables/<x>.dat"；
+    //  而 ExeDir() 在 iOS 上就是家目录 Documents/gdxy2，正好等于 cwd。
+    //  这些 .dat 在 PC 上放在 exe 旁边的 data\tables 里，打包时被放进了 .app/data/tables，
+    //  手机上那份目录里没有 —— 结果就是"地图名空白、进地图没音乐、地图上的 NPC 全部不出现"。
+    //  注意不能把整个 data 目录软链过去：存档库就是 cwd 下的 data/game.db，必须可写。
+    //  所以只把 tables 这一层软链到包内。
+    if (base)
+    {
+        struct stat st;
+        int okTables = 0;
+        char tblTarget[IOS_PATH_MAX];
+        int nTables = 0;
+
+        if (stat("data/tables", &st) == 0 && S_ISDIR(st.st_mode) && access("data/tables", R_OK) == 0)
+            okTables = 1;
+
+        snprintf(tblTarget, sizeof(tblTarget), "%sdata/tables", base);
+
+        if (okTables)
+        {
+            gdxy2_ios_log("[tables] 已存在，跳过软链\n");
+        }
+        else
+        {
+            mkdir("data", 0755);
+            if (lstat("data/tables", &st) == 0)
+            {
+                int r = tree_remove("data/tables");
+                gdxy2_ios_log("[tables] 清理残留 rc=%d\n", r);
+            }
+            if (symlink(tblTarget, "data/tables") == 0)
+                gdxy2_ios_log("[tables] 软链建立 OK -> %s\n", tblTarget);
+            else
+                gdxy2_ios_log("[tables] symlink 失败 errno=%d (%s) -> %s\n",
+                              errno, strerror(errno), tblTarget);
+        }
+
+        // 抽查：数一数能不能列出来（能列出就说明软链目标存在）
+        {
+            DIR* d = opendir("data/tables");
+            if (d)
+            {
+                struct dirent* e;
+                while ((e = readdir(d)) != NULL)
+                    if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) ++nTables;
+                closedir(d);
+            }
+        }
+        gdxy2_ios_log("[tables] data/tables 条目=%d（0 表示包里没带表，地图名/音乐/NPC 会异常）\n", nTables);
+    }
+
     if (getcwd(cwd, sizeof(cwd))) gdxy2_ios_log("[cwd] 最终 cwd = %s\n", cwd);
     gdxy2_ios_log("==================================\n");
 
