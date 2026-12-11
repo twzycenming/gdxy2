@@ -77,4 +77,10 @@ const char* LastError();
 int         LoadedFileCount();
 void        PrintErrors();     // 打印累计的加载失败（启动自检用）
 
+// 把累计的加载失败拼成多行字符串（手机上 printf 收不到，走游戏自己的日志）
+std::string ErrorSummary(int maxItems = 40);
+
+// 不吃缓存，真正去磁盘重读一张表并返回一行结果（含实际命中的路径）
+std::string Diagnose(const char* datName);
+
 } // namespace GameData

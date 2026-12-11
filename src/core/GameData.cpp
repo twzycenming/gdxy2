@@ -24,6 +24,10 @@ extern "C"
 #include <cstring>
 #include <map>
 
+#if defined(GDXY2_IOS)
+#include <mach-o/dyld.h>
+#endif
+
 
 namespace GameData
 {
@@ -169,6 +173,26 @@ std::vector<std::string> CandidatePaths(const char* datName)
     std::string name(datName);
     if (name.size() < 4 || name.substr(name.size() - 4) != ".dat")
         name += ".dat";
+
+#if defined(GDXY2_IOS)
+    // iOS：各个 *.inc 里的表都是「全局对象」，在 main() 之前就构造完了，
+    //   而 gdxy2_ios_prepare() 要等 main() 才把 cwd 切到可写目录。
+    //   所以静态初始化阶段用相对路径 "data/tables/xxx.dat" 一定找不到（那时 cwd 是 "/"），
+    //   表会被当成"空表"缓存一辈子 —— 表现出来就是：地图名空白、进地图没音乐、
+    //   地图固定 NPC 全消失、装备栏 0 部位。
+    //   这里补一条不依赖 cwd 的候选：<gdxy2.app>/data/tables/（包里一直带着）。
+    {
+        char exeBuf[4096];
+        uint32_t sz = (uint32_t)sizeof(exeBuf);
+        if (_NSGetExecutablePath(exeBuf, &sz) == 0)
+        {
+            std::string exe(exeBuf);
+            const size_t p = exe.find_last_of('/');
+            if (p != std::string::npos)
+                out.push_back(exe.substr(0, p) + "/data/tables/" + name);
+        }
+    }
+#endif
 
     const char* env = std::getenv("GDXY2_TABLE_DIR");
     if (env && *env)
@@ -467,6 +491,56 @@ const Node* Table(const char* datName, const char* tableName)
 const char* LastError()
 {
     return LastErrorRef().c_str();
+}
+
+std::string ErrorSummary(int maxItems)
+{
+    std::string s;
+    std::vector<std::string>& all = ErrorList();
+    for (size_t i = 0; i < all.size() && (int)i < maxItems; ++i)
+    {
+        s += "  - ";
+        s += all[i];
+        s += "\n";
+    }
+    return s;
+}
+
+// iOS 自检：真正去磁盘上把一张表读一遍（不吃缓存），把结果和用到的路径返回。
+//   Fail() 只往 stderr/OutputDebugString 写，手机上收不到，所以这里给日志用。
+std::string Diagnose(const char* datName)
+{
+    std::string name(datName ? datName : "");
+    if (name.size() < 4 || name.substr(name.size() - 4) != ".dat") name += ".dat";
+
+    std::vector<std::string> paths = CandidatePaths(datName);
+    std::vector<uint8_t> buf;
+    std::string used;
+    for (size_t i = 0; i < paths.size(); ++i)
+    {
+        FILE* f = std::fopen(paths[i].c_str(), "rb");
+        if (!f) continue;
+        std::fseek(f, 0, SEEK_END);
+        long sz = std::ftell(f);
+        std::fseek(f, 0, SEEK_SET);
+        if (sz > 0)
+        {
+            buf.resize((size_t)sz);
+            if (std::fread(buf.data(), 1, (size_t)sz, f) == (size_t)sz) used = paths[i];
+            else buf.clear();
+        }
+        std::fclose(f);
+        if (!buf.empty()) break;
+    }
+    if (buf.empty())
+        return name + " 读不到（试过 " + std::to_string((int)paths.size()) + " 个路径）";
+
+    std::vector<uint8_t> plain;
+    std::string err;
+    if (!DecryptFile(buf, plain, err)) return name + " 解密失败: " + err + "  [" + used + "]";
+    std::vector<TableEntry> tables;
+    if (!ParseContainer(plain, tables, err)) return name + " 解析失败: " + err;
+    return name + " OK 表数=" + std::to_string((int)tables.size()) + "  [" + used + "]";
 }
 
 int LoadedFileCount()

@@ -66,6 +66,7 @@ extern "C" void gdxy2_ios_log(const char* fmt, ...);
 #include "core/IniConfig.h"      // 运行配置 gdxy2.ini（[Launcher] Enable）
 #include "core/SecretVault.h"    // 数值保险箱（敏感列 AES-GCM 加密影子）
 #include "RoleGrowth.hpp"   // 英雄成长链路（添加经验/添加等级/基础属性计算，对齐 lua）
+#include "core/GameData.hpp"     // 运行时数据表（.dat）+ 启动自检 Diagnose
 #if defined(GDXY2_ANDROID)
 #include <unistd.h>         // _exit：安卓退出时直接结束进程（否则 Activity 残留）
 #endif
@@ -20132,6 +20133,17 @@ int main(int argc,char* argv[])
         SDL_GetRendererOutputSize(renderer, &ow, &oh);
         IOS_LOG("[sdl] video=%s renderer=%s window=%dx%d drawable=%dx%d\n",
                 SDL_GetCurrentVideoDriver(), rname, iw, ih, ow, oh);
+    }
+    // 数据表自检：这些表都是全局对象、在 main() 之前就构造了，那时 cwd 还没切到可写目录，
+    //   读不到就会被缓存成空表（地图名空白 / 没地图音乐 / 固定 NPC 全丢 / 装备栏 0 部位）。
+    //   这里把"现在还能不能读到"和"构造阶段失败了哪些"都打进日志。
+    {
+        static const char* kDiagTables[] = {"MapNameData","MapMusicData","NpcMapData","ItemTable","EquipTable"};
+        const int n = (int)(sizeof(kDiagTables) / sizeof(kDiagTables[0]));
+        for (int i = 0; i < n; ++i)
+            IOS_LOG("[TABLE] %s\n", GameData::Diagnose(kDiagTables[i]).c_str());
+        std::string es = GameData::ErrorSummary(12);
+        if (!es.empty()) IOS_LOG("[TABLE] 构造阶段失败明细:\n%s", es.c_str());
     }
 #endif
 #if defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)   // 安卓：首启解压进度条 + 800x600 固定画布
