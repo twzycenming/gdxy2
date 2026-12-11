@@ -625,8 +625,22 @@ void NpcDialog::Render()
     {
         SDL_Rect clip = { rect_.x, rect_.y, 534, avatarArea_ };
         SDL_RenderSetClipRect(r_, &clip);
+#if defined(GDXY2_IOS)
+        // 移动端头像区被压到 150，原图（534x350 这种）若还按底边对齐就只剩半截身子、头被裁掉。
+        // 这里等比缩小塞进头像区，水平居中，整张头像都能看见。
+        int dw = avatarW_, dh = avatarH_;
+        if (dh > avatarArea_ && dh > 0)
+        {
+            dw = (int)((long long)avatarW_ * avatarArea_ / dh);
+            dh = avatarArea_;
+        }
+        if (dw > 534) dw = 534;
+        SDL_Rect dst = { rect_.x + (534 - dw) / 2, rect_.y + avatarArea_ - dh, dw, dh };
+        SDL_RenderCopy(r_, avatar_, nullptr, &dst);
+#else
         SDL_Rect dst = { rect_.x + 0, rect_.y + avatarArea_ - avatarH_, avatarW_, avatarH_ };
         SDL_RenderCopy(r_, avatar_, nullptr, &dst);
+#endif
         SDL_RenderSetClipRect(r_, nullptr);
     }
 

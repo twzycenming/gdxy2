@@ -19,7 +19,7 @@
 
 	<!-- 手机桌面上显示的名字 -->
 	<key>CFBundleDisplayName</key>
-	<string>西游2单机版</string>
+	<string>踏雪</string>
 
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>

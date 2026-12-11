@@ -160,27 +160,32 @@ void GameUI::Render(bool battleMode)
 
 void GameUI::RenderBottomBar()
 {
+    // 移动端安全区：整条底图上移、左右内缩（PC/安卓为 0，与原来完全一致）
+    const int bx = ui::SafeLeft();
+    const int bw = SCREEN_W - bx - ui::SafeRight();
+    const int by = ui::SafeBottom();
+
     if (!bottomBarReady_)
     {
         // 素材缺失兜底：25 高的深色条 + 1px 金边（形状和 lua 底图一致，不至于开着天窗）
         const int h = 25;
-        UiDraw::Fill(renderer, 0, SCREEN_H - h, SCREEN_W, h, 22, 20, 18, 255);
-        UiDraw::Frame(renderer, 0, SCREEN_H - h, SCREEN_W, h, 150, 118, 60, 255);
+        UiDraw::Fill(renderer, bx, SCREEN_H - h - by, bw, h, 22, 20, 18, 255);
+        UiDraw::Frame(renderer, bx, SCREEN_H - h - by, bw, h, 150, 118, 60, 255);
         return;
     }
     const WasFrame* f = bottomBarBg_.GetFrame(0);
     if (!f || !f->tex) return;
 
-    const int w = SCREEN_W;
+    const int w = bw;
     const int h = f->height;                 // lua 里就是 spr.高度（25）
-    const int y = SCREEN_H - h;              // lua 置坐标(0, -spr.高度)
+    const int y = SCREEN_H - h - by;         // lua 置坐标(0, -spr.高度)，移动端再让开底部安全区
     const int p1 = 50, p2 = 50;              // 资源.lua:164 底图.tcp 的 p1/p2
     const int tw = f->width;
 
     if (tw <= p1 + p2 || w <= p1 + p2)
     {
         SDL_Rect src{ 0, 0, tw, f->height };
-        SDL_Rect dst{ 0, y, w, h };
+        SDL_Rect dst{ bx, y, w, h };
         UiDraw::Blit(renderer, f->tex, &src, &dst);
         return;
     }
@@ -188,22 +193,22 @@ void GameUI::RenderBottomBar()
     // 左 50 原样
     {
         SDL_Rect src{ 0, 0, p1, f->height };
-        SDL_Rect dst{ 0, y, p1, h };
+        SDL_Rect dst{ bx, y, p1, h };
         UiDraw::Blit(renderer, f->tex, &src, &dst);
     }
-    // 右 50 原样（贴屏幕右边）
+    // 右 50 原样（贴可用区域右边）
     {
         SDL_Rect src{ tw - p2, 0, p2, f->height };
-        SDL_Rect dst{ w - p2, y, p2, h };
+        SDL_Rect dst{ bx + w - p2, y, p2, h };
         UiDraw::Blit(renderer, f->tex, &src, &dst);
     }
     // 中段平铺：lua 复制区域(p1,0,tw-p1-p2,h):平铺(w-p1-p2,h)
     {
         const int midW = tw - p1 - p2;
-        int x = p1;
-        while (x < w - p2)
+        int x = bx + p1;
+        while (x < bx + w - p2)
         {
-            int seg = (w - p2) - x;
+            int seg = (bx + w - p2) - x;
             if (seg > midW) seg = midW;
             SDL_Rect src{ p1, 0, seg, f->height };
             SDL_Rect dst{ x, y, seg, h };

@@ -1,5 +1,6 @@
 #include "StatusBar.h"
 #include "InputScale.h"
+#include "MobileSafeArea.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -316,7 +317,8 @@ void StatusBar::HeroAvatarRect(int& x, int& y) const
 void StatusBar::SummonOrigin(bool battleMode, int& x, int& y) const
 {
     // lua 界面层.lua:12 进入战斗 召唤控件:置坐标(0,0)；:26 退出恢复 (-244,0)
-    x = battleMode ? 0 : screenW_ - 244;
+    //   移动端：战斗中这块贴在左上角，会被刘海/圆角压住，整体右移 SafeLeft()（PC/安卓为 0）
+    x = battleMode ? ui::SafeLeft() : screenW_ - 244;
     y = 0;
 }
 

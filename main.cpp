@@ -10469,7 +10469,13 @@ std::function<void()> openDivineFn;
             }
             // lua 的负坐标 = 距屏幕右边/下边的边距：x = 宽-50，y = 高-150
             const int bh = battleAutoBtn.GetRect().h;
+#if defined(GDXY2_IOS)
+            // 移动端：右侧有刘海/圆角，按安全区左移；同时下移一格，避免和战斗指令按钮打架
+            //   （PC/安卓走下面原坐标，一点不变）
+            battleAutoBtn.SetBounds(SCREEN_W - 50 - ui::SafeRight(), SCREEN_H - 150 + 56, 50, bh);
+#else
             battleAutoBtn.SetBounds(SCREEN_W - 50, SCREEN_H - 150, 50, bh);
+#endif
             return true;
         };
 
@@ -13893,19 +13899,6 @@ std::function<void()> openDivineFn;
                     }
                 }
             }
-            #if defined(GDXY2_IOS)
-            // 键盘/安全区自愈：UIKit 弹键盘时可能延后几帧才改视图框（不一定再发 RESIZED），
-            //   每 0.5 秒对一次窗口 bounds，保证游戏画面始终铺满，键盘只浮在上面不顶画面。
-            {
-                static Uint32 lastHeal = 0;
-                const Uint32 nowT = SDL_GetTicks();
-                if (nowT - lastHeal >= 500)
-                {
-                    lastHeal = nowT;
-                    gdxy2_ios_keep_view_fullscreen();
-                }
-            }
-#endif
             while (SDL_PollEvent(&e))
             {
                 inputs::FixEvent(e);   // 安卓：触摸/鼠标坐标先换算回 800x600 画布
@@ -14068,14 +14061,23 @@ std::function<void()> openDivineFn;
                     if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESIZED)
                     {
 #if defined(GDXY2_IOS)
-                        // iOS：软键盘弹出时 UIKit 会把视图压小并发一次 RESIZED，
-                        //   跟着它重排就会变成"输入法把整个画面顶起来"。这里固定用启动时的原生分辨率，
-                        //   键盘收起后自动恢复，地图与 UI 坐标不受影响。
-                        IOS_LOG("[wnd] 忽略尺寸变化 %dx%d（保持 %dx%d）\n",
-                                e.window.data1, e.window.data2, SCREEN_W, SCREEN_H);
-                        // 光忽略事件不够：UIKit 已经把视图压小了，画面会被顶到上半屏。
-                        // 这里把视图框掰回窗口 bounds，键盘就只是浮在画面上，不再参与布局。
-                        gdxy2_ios_keep_view_fullscreen();
+                        // iOS：软键盘弹出时 UIKit/SDL 会把窗口压小并发一次 RESIZED，
+                        //   跟着它重排就会变成"输入法把整个画面顶起来"。
+                        //   注意：只忽略事件没用（UIKit 已经把视图压小了），也不能靠每帧去掰
+                        //   view.frame —— 那样会和 SDL 自己的布局互相对抗，出现整屏闪烁。
+                        //   正确做法：用 SDL 自己的接口把窗口尺寸设回原值，
+                        //   让 view 边框由 SDL 一次性恢复，只有一个"改尺寸的人"。
+                        {
+                            static int iRestore = 0;
+                            if (iRestore < 20)
+                            {
+                                IOS_LOG("[wnd] 收到 %dx%d，恢复窗口尺寸 %dx%d\n",
+                                        e.window.data1, e.window.data2, SCREEN_W, SCREEN_H);
+                                ++iRestore;
+                            }
+                        }
+                        SDL_SetWindowSize(window, SCREEN_W, SCREEN_H);
+                        gdxy2_ios_keep_view_fullscreen();   // 尺寸已一致时内部直接返回
 #else
                         // 安卓：data1/data2 是物理分辨率（如 1080x2400），画布恒 800x600，
                         //       拿它覆盖布局尺寸会把所有 UI/判定坐标冲乱
