@@ -15,9 +15,6 @@
 #include <vector>
 #if !defined(_WIN32)
 #include <dirent.h>
-#include <sys/types.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #endif
 // 安卓专有的日志镜像（logcat + /sdcard 外部文件）。iOS 构建里 GDXY2_ANDROID 也定义着，
 // 但既没有 android/log.h、也没有可写的 /sdcard，必须排除；
@@ -379,11 +376,29 @@ std::string Utf8ToGbk(const std::string& utf8)
     return gbk;
 }
 // ==================== 文件读取 ====================
+// iOS 诊断：资源打不开时把路径写进 Documents/gdxy2_boot.log，
+//   真机上"NPC 不出现 / 地图名空白 / 没有地图音乐"这类现象，靠这一行就能定位到具体文件。
+#if defined(GDXY2_IOS)
+extern "C" void gdxy2_ios_log(const char* fmt, ...);
+static void IosMissLog(const char* fn)
+{
+    static int n = 0;
+    if (n >= 400) return;
+    ++n;
+    gdxy2_ios_log("[miss] 打开失败: %s\n", fn ? fn : "(null)");
+}
+#else
+static void IosMissLog(const char*) {}
+#endif
+
 std::vector<uint8_t> ReadFile(const char* filename)
 {
     std::ifstream fs(filename, std::ios::binary);
     if (!fs)
+    {
+        IosMissLog(filename);
         return {};
+    }
     fs.seekg(0, std::ios::end);
     size_t size = static_cast<size_t>(fs.tellg());
     fs.seekg(0, std::ios::beg);

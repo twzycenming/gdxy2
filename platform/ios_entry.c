@@ -191,6 +191,22 @@ void gdxy2_ios_prepare(void)
     boot_log_open();
     gdxy2_ios_log("========= gdxy2 iOS boot =========\n");
 
+    // 游戏自己的日志（debug.txt）默认落在 cwd = Library/Application Support/...，
+    // 手机上翻不到。这里改指到 Documents/gdxy2_debug.txt：文件 App → 我的 iPhone → gdxy2
+    // 里就能直接拿到完整日志（含 [miss] 资源打开失败、[MAP]、[RESUME] 等）。
+    {
+        const char* h0 = getenv("HOME");
+        if (h0 && *h0)
+        {
+            char logPath[IOS_PATH_MAX];
+            snprintf(logPath, sizeof(logPath), "%s/Documents", h0);
+            mkdir(logPath, 0755);
+            snprintf(logPath, sizeof(logPath), "%s/Documents/gdxy2_debug.txt", h0);
+            setenv("GDXY2_LOG_FILE", logPath, 1);
+            gdxy2_ios_log("[log] GDXY2_LOG_FILE = %s\n", logPath);
+        }
+    }
+
     base = SDL_GetBasePath();                  // /var/containers/Bundle/Application/<uuid>/gdxy2.app/
     pref = SDL_GetPrefPath("gdxy2", "gdxy2");  // .../Documents/gdxy2/  （末尾带 /）
     home = getenv("HOME");

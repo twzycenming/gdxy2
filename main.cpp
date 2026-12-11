@@ -7,6 +7,16 @@
 #if !defined(GDXY2_IOS)
 #define SDL_MAIN_HANDLED
 #endif
+
+// iOS 启动日志（写到 Documents/gdxy2_boot.log，见 platform/ios_entry.c）。
+//   必须在文件最前面定义：RunGame 等函数都在 main() 之前，后面再定义就看不到了。
+#if defined(GDXY2_IOS)
+extern "C" void gdxy2_ios_log(const char* fmt, ...);
+#define IOS_LOG(...) gdxy2_ios_log(__VA_ARGS__)
+#else
+#define IOS_LOG(...) do {} while (0)
+#endif
+
 #define STB_IMAGE_IMPLEMENTATION
 #include <stdio.h>
 #include <stdint.h>
@@ -14031,10 +14041,19 @@ std::function<void()> openDivineFn;
                     ToggleGm();
                     continue;
                 }
+                if (e.type == SDL_APP_WILLENTERBACKGROUND) IOS_LOG("[life] 进入后台\n");
+                if (e.type == SDL_APP_DIDENTERFOREGROUND)  IOS_LOG("[life] 回到前台\n");
                 if (e.type == SDL_WINDOWEVENT)
                 {
                     if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESIZED)
                     {
+#if defined(GDXY2_IOS)
+                        // iOS：软键盘弹出时 UIKit 会把视图压小并发一次 RESIZED，
+                        //   跟着它重排就会变成"输入法把整个画面顶起来"。这里固定用启动时的原生分辨率，
+                        //   键盘收起后自动恢复，地图与 UI 坐标不受影响。
+                        IOS_LOG("[wnd] 忽略尺寸变化 %dx%d（保持 %dx%d）\n",
+                                e.window.data1, e.window.data2, SCREEN_W, SCREEN_H);
+#else
                         // 安卓：data1/data2 是物理分辨率（如 1080x2400），画布恒 800x600，
                         //       拿它覆盖布局尺寸会把所有 UI/判定坐标冲乱
 #if !defined(GDXY2_ANDROID)
@@ -14076,6 +14095,7 @@ std::function<void()> openDivineFn;
                             map->EnsureVisible((int)round(camX), (int)round(camY),
                                                SCREEN_W, SCREEN_H, gtMargin);
                         }
+#endif   // GDXY2_IOS
                     }
                     // ---- 声音由每帧的 UpdateAudioGate() 统一门控 ----
                     //   最小化/失焦/切到别的标签都走同一套判断，音乐和音效一起静音；
@@ -19918,10 +19938,6 @@ static void WaitAssetExtract(SDL_Window*, SDL_Renderer*) {}
 
 #if defined(GDXY2_IOS)
 extern "C" void gdxy2_ios_prepare(void);
-extern "C" void gdxy2_ios_log(const char* fmt, ...);
-#define IOS_LOG(...) gdxy2_ios_log(__VA_ARGS__)
-#else
-#define IOS_LOG(...) do {} while (0)
 #endif
 
 int main(int argc,char* argv[])
@@ -20422,6 +20438,15 @@ int main(int argc,char* argv[])
     Log("[EXIT] 安卓：收尾完成，结束进程 pid=%d\n", (int)getpid());
     fflush(nullptr);
     _exit(0);
+#endif
+
+#if defined(GDXY2_IOS)
+    // iOS：main() 只是 UIApplicationMain 里回调的 SDL_main，return 出去进程还活着
+    //   （表现就是"点退出游戏，游戏没结束，回桌面再点图标黑屏"）。这里主动退出，
+    //   顺便让 atexit 把 debug.txt 落盘。
+    Log("[EXIT] iOS：收尾完成，主动结束进程 pid=%d\n", (int)getpid());
+    fflush(nullptr);
+    exit(0);
 #endif
 
     return 0;
