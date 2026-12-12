@@ -21,3 +21,11 @@ struct BattleLayout
 
 // screenW = 窗口宽度；结果写进 out（enemy / ally 坐标 + scale）
 void ComputeBattleLayout(int screenW, BattleLayout& out);
+
+// 移动端（iOS / 安卓）：照 lua 战斗\位置.lua 的「屏幕中心 + 固定像素」现算 30 格
+//   x = 屏宽/2 + dx*k, y = 屏高/2 + dy*k，dx/dy 就是 lua 里那套 40 / 80 / 45 的像素步长。
+//   PC 的 4 档采样表不动；只有手机走这条，因为手机屏幕没 PC 高，采样表的下排会掉出屏幕。
+void ComputeBattleLayoutMobile(int screenW, int screenH, BattleLayout& out);
+
+// 平台选择：PC → ComputeBattleLayout（现行采样表，行为不变）；移动端 → 上面的 lua 公式
+void ComputeBattleLayoutAuto(int screenW, int screenH, BattleLayout& out);

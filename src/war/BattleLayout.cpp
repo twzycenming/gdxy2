@@ -53,8 +53,7 @@ static void FillChildAnchors(BattleLayout& out, int screenW)
 }
 
 void ComputeBattleLayout(int screenW, BattleLayout& out)
-{
-    float w2 = screenW / 2.0f;
+{    float w2 = screenW / 2.0f;
     out.scale = w2 / 683.0f;
     struct Anchor { float w2; const BattleLayout* lay; };
     static const Anchor anchors[] = {
@@ -93,4 +92,73 @@ void ComputeBattleLayout(int screenW, BattleLayout& out)
             return;
         }
     }
+}
+
+// ==================== 移动端（iOS / 安卓）：照 lua 现算 ====================
+// lua 战斗\位置.lua：6 排各自的起点（相对屏幕中心，就是 800×600 下的原始像素），
+//   每排 5 格，逐格 (+40, -80)；t[5]/t[6] 是双方孩子排，由 t[4]/t[1] 各平移 (40,-30)/(-40,-30)。
+namespace {
+constexpr int kLuaRowX[6] = { -295, -195, 70, 170, 210, -335 };  // t[1] t[2] t[3] t[4] t[5] t[6]
+constexpr int kLuaRowY[6] = {  160,  205, 185, 230, 200,  130 };
+constexpr int kLuaStepX  = 40;
+constexpr int kLuaStepY  = -80;
+
+// 阵型相对中心的极值（用来判断屏幕装不装得下；装得下 k=1，完全按 lua 原像素摆）
+constexpr int kLuaMaxX = 370;   // t[5] 第 5 格：210 + 4*40
+constexpr int kLuaMaxY = 230;   // t[4] 第 1 格
+
+SDL_Point LuaSlot(int row, int col)   // col = 0..4
+{
+    return SDL_Point{ kLuaRowX[row] + col * kLuaStepX,
+                      kLuaRowY[row] + col * kLuaStepY };
+}
+}  // namespace
+
+void ComputeBattleLayoutMobile(int screenW, int screenH, BattleLayout& out)
+{
+    // lua 是固定像素、不缩放：800×600 下阵型从 -335..+370 / -190..+230。
+    //   屏幕只有 393 高（iPhone 横屏）时下排会掉出画面，所以只在"装不下"时等比压一点，
+    //   装得下（800×600 及更宽更高）就 k=1，和 lua 一模一样。
+    float k = 1.0f;
+    if (screenW > 0 && screenH > 0) {
+        const float kx = (screenW * 0.5f) / (float)kLuaMaxX;
+        const float ky = (screenH * 0.5f) / (float)kLuaMaxY;
+        k = (kx < ky) ? kx : ky;
+        if (k > 1.0f) k = 1.0f;
+    }
+    out.scale = k;
+
+    const int cx = screenW / 2, cy = screenH / 2;
+    auto put = [&](SDL_Point& dst, int row, int col) {
+        const SDL_Point p = LuaSlot(row, col);
+        dst.x = cx + (int)std::lround(p.x * k);
+        dst.y = cy + (int)std::lround(p.y * k);
+    };
+
+    // 我方 1..10 = t[4] 的 3,2,4,1,5 → t[3] 同序（和 lua 的 r 数组一字不差）
+    static const int kAllyCol[5] = { 2, 1, 3, 0, 4 };
+    // 敌方 11..20 = t[1] 的 3,4,2,5,1 → t[2] 同序
+    static const int kEnemyCol[5] = { 2, 3, 1, 4, 0 };
+    for (int i = 0; i < 5; ++i) {
+        put(out.ally[i],     3, kAllyCol[i]);     // 1..5   英雄/召唤兽
+        put(out.ally[5 + i], 2, kAllyCol[i]);     // 6..10  召唤兽
+        put(out.enemy[i],    0, kEnemyCol[i]);    // 11..15 敌方人物
+        put(out.enemy[5 + i], 1, kEnemyCol[i]);   // 16..20 敌方召唤兽
+    }
+    // 孩子：我方 21..25 = t[5] 的 3,2,4,1,5；敌方 26..30 = t[6] 的 3,2,4,5,1
+    static const int kEnemyChildCol[5] = { 2, 1, 3, 4, 0 };
+    for (int i = 0; i < 5; ++i) {
+        put(out.ally[10 + i], 4, kAllyCol[i]);
+        put(out.enemy[10 + i], 5, kEnemyChildCol[i]);
+    }
+}
+
+void ComputeBattleLayoutAuto(int screenW, int screenH, BattleLayout& out)
+{
+#if defined(GDXY2_ANDROID)   // 移动端（iOS 也定义了它，见 ios/CMakeLists.txt 注释）
+    ComputeBattleLayoutMobile(screenW, screenH, out);
+#else
+    (void)screenH;                 // PC 保持原来的 4 档采样表，行为完全不变
+    ComputeBattleLayout(screenW, out);
+#endif
 }

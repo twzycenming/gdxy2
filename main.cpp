@@ -13300,7 +13300,7 @@ std::function<void()> openDivineFn;
             }
             // ---- P4：把单位的屏幕框同步给指令菜单（事件需要先知道点哪儿算选中）----
             if (inBattle) {
-                ComputeBattleLayout(SCREEN_W, battleLayout);
+                ComputeBattleLayoutAuto(SCREEN_W, SCREEN_H, battleLayout);
                 menuSlots.clear();
                 menuBuffs.clear();
                 const int playerPos = battleField.PlayerUnitPos();
@@ -19285,7 +19285,25 @@ std::function<void()> openDivineFn;
                 // ---- 战斗背景 ----
             if (inBattle) {
                 // ---- 按当前窗口尺寸计算站位 ----
-                ComputeBattleLayout(SCREEN_W, battleLayout);
+                //   移动端走 lua 的「屏幕中心 + 固定像素」（main 里已算好，见 ComputeBattleLayoutAuto），
+                //   PC 仍走原来的 4 档采样表，数值一个不动。
+                ComputeBattleLayoutAuto(SCREEN_W, SCREEN_H, battleLayout);
+#if defined(GDXY2_ANDROID)
+                {
+                    static int posLogW = -1, posLogH = -1;
+                    if (posLogW != SCREEN_W || posLogH != SCREEN_H) {
+                        posLogW = SCREEN_W; posLogH = SCREEN_H;
+                        Log("[BATTLE] 站位 lua公式 %dx%d k=%.3f 我方1=(%d,%d) 敌方11=(%d,%d) "
+                            "我方6=(%d,%d) 我孩子21=(%d,%d) 敌孩子26=(%d,%d)\n",
+                            SCREEN_W, SCREEN_H, battleLayout.scale,
+                            battleLayout.ally[0].x,  battleLayout.ally[0].y,
+                            battleLayout.enemy[0].x, battleLayout.enemy[0].y,
+                            battleLayout.ally[5].x,  battleLayout.ally[5].y,
+                            battleLayout.ally[10].x, battleLayout.ally[10].y,
+                            battleLayout.enemy[10].x, battleLayout.enemy[10].y);
+                    }
+                }
+#endif
                 actionPlayer.SetAttackGap(50.0f * battleLayout.scale);
                 actionPlayer.SetRenderer(renderer);
                 actionPlayer.SetEffectScale(battleLayout.scale);
@@ -19298,11 +19316,25 @@ std::function<void()> openDivineFn;
                 // ---- 战斗背景（lua 战斗_背景.lua：800×600 拼图精灵，按窗口拉伸）----
                 if (battleBgTex) {
                     SDL_Rect bgDst;
+#if defined(GDXY2_ANDROID)
+                    // 移动端：lua 的规则是"背景地图比屏宽就原尺寸不拉伸"，可 800×600 的固定画布
+                    //   在手机这种更宽更矮的屏上，右边会留一条黑、下边还会溢出。这里改成等比放大
+                    //   铺满（cover：按较大倍率放大，多出来的上下裁掉），既不留边也不拉变形。
+                    const int bw = 800, bh = 600;
+                    const float scx = (float)SCREEN_W / (float)bw;
+                    const float scy = (float)SCREEN_H / (float)bh;
+                    const float sc  = (scx > scy) ? scx : scy;
+                    bgDst.w = (int)(bw * sc + 0.5f);
+                    bgDst.h = (int)(bh * sc + 0.5f);
+                    bgDst.x = (SCREEN_W - bgDst.w) / 2;
+                    bgDst.y = (SCREEN_H - bgDst.h) / 2;
+#else
                     if (battleBgStretch) {
                         bgDst = { 0, 0, SCREEN_W, SCREEN_H };      // lua 置拉伸(引擎.宽度, 引擎.高度)
                     } else {
                         bgDst = { 0, 0, 800, 600 };                // lua 没拉伸时精灵在 (0,0) 原尺寸显示
                     }
+#endif
                     SDL_RenderCopy(renderer, battleBgTex, NULL, &bgDst);
                 } else {
                     // 背景图缺失的兜底（原来那张固定 was）
