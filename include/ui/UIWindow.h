@@ -69,5 +69,10 @@ protected:
     int  fingerStartX_ = 0;
     int  fingerStartY_ = 0;
 
+    // 双击关窗（iOS）：记录上一次"点一下"的时间和位置
+    Uint32 lastTapTick_ = 0;
+    int    lastTapX_ = 0;
+    int    lastTapY_ = 0;
+
     static UIWindow* s_activeWindow;
 };

@@ -1,6 +1,20 @@
 #include "WasButton.h"
 #include "UiDraw.h"
 
+// 最近一次被按下的按钮矩形：iOS 上"双击空白关窗"要能区分"点在按钮上"和"点在空白"
+static SDL_Rect sLastPressRect = { 0, 0, 0, 0 };
+static Uint32   sLastPressTick = 0;
+
+bool WasButton::PressedAt(int mx, int my, Uint32 withinMs)
+{
+    if (!sLastPressTick)
+        return false;
+    if (SDL_GetTicks() - sLastPressTick > withinMs)
+        return false;
+    return mx >= sLastPressRect.x && mx < sLastPressRect.x + sLastPressRect.w &&
+           my >= sLastPressRect.y && my < sLastPressRect.y + sLastPressRect.h;
+}
+
 WasButton::WasButton(SDL_Renderer* renderer,const char* wasFile,const char* text,bool scalable)
 {
     Init(renderer,wasFile,text,scalable);
@@ -381,6 +395,8 @@ bool WasButton::HandleEventAt(const SDL_Event& e,int mx,int my)
         mPressed = true;
         mState = PRESSED;
         mLastHoldTick =SDL_GetTicks();
+        sLastPressRect = mRect;               // iOS 双击关窗用：登记"这一点是按钮"
+        sLastPressTick = mLastHoldTick;
         if (OnPress) OnPress();
         return true;
     case SDL_MOUSEBUTTONUP:

@@ -1,4 +1,5 @@
 #include "UIWindow.h"
+#include "WasButton.h"
 
 #include <cmath>
 
@@ -114,8 +115,32 @@ bool UIWindow::HandleFingerDrag(const SDL_Event& e, int screenW, int screenH)
     }
     case SDL_FINGERUP:
     {
+        const bool wasTap = fingerPending_ && !fingerDragging_;
+        const int x = px(e.tfinger.x);
+        const int y = py(e.tfinger.y);
         fingerPending_ = false;
         fingerDragging_ = false;
+
+        // ---- iOS：空白处双击 = 关窗 ----
+        //  手机上右键关不了窗，所以补一个双击：第一下只记时间/位置，第二下落在
+        //  同一个小范围（32px 内、间隔 350ms 内）就关窗。点按钮/格子的双击不算
+        //  （按钮按下时会登记自己的矩形），避免误关。
+        if (wasTap)
+        {
+            const Uint32 now = SDL_GetTicks();
+            const bool near = (x - lastTapX_ > -32 && x - lastTapX_ < 32 &&
+                               y - lastTapY_ > -32 && y - lastTapY_ < 32);
+            const bool quick = (now - lastTapTick_ < 350);
+            if (lastTapTick_ != 0 && near && quick && !WasButton::PressedAt(x, y, 600))
+            {
+                lastTapTick_ = 0;
+                Close();
+                return true;
+            }
+            lastTapTick_ = now ? now : 1;
+            lastTapX_ = x;
+            lastTapY_ = y;
+        }
         return false;      // 抬起不吞，交给正常点击收尾
     }
     default:

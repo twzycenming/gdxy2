@@ -20009,6 +20009,96 @@ static void WaitAssetExtract(SDL_Window*, SDL_Renderer*) {}
 
 #if defined(GDXY2_IOS)
 extern "C" void gdxy2_ios_prepare(void);
+
+// ==================== iOS 启动进度条 ====================
+//  真机上一个黑屏要持续一两秒（初始化音频 / 打开存档 / 读角色 / 载入登录界面贴图），
+//  这段时间没有任何反馈，用户会以为卡死。这里照安卓 WaitAssetExtract 的样子，
+//  画一条进度条 + 一行说明，每一步开始时立刻 RenderPresent 一次。
+//  iOS 包里素材是直接打包进 .app 的（不用解压），所以进度是按"启动阶段"推进的，
+//  不是按字节数——但观感一致：有东西在动，用户就不会以为卡了。
+static void IosBootProgress(SDL_Renderer* renderer, int pct, const char* text)
+{
+    if (!renderer) return;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+
+    // 加载期间积压的触摸事件直接丢掉，别让事件队列堆住
+    { SDL_Event ev; while (SDL_PollEvent(&ev)) { } }
+
+    int ow = 0, oh = 0;
+    SDL_GetRendererOutputSize(renderer, &ow, &oh);
+    if (ow <= 0 || oh <= 0) return;
+
+    SDL_SetRenderDrawColor(renderer, 12, 10, 8, 255);
+    SDL_RenderClear(renderer);
+
+    const int barW = std::max(200, ow * 3 / 5);
+    const int barH = std::max(10, oh / 48);
+    const int barX = (ow - barW) / 2;
+    const int barY = oh / 2;
+
+    SDL_Rect frame = { barX - 2, barY - 2, barW + 4, barH + 4 };
+    SDL_SetRenderDrawColor(renderer, 104, 80, 30, 255);
+    SDL_RenderFillRect(renderer, &frame);
+
+    SDL_Rect slot = { barX, barY, barW, barH };
+    SDL_SetRenderDrawColor(renderer, 30, 24, 14, 255);
+    SDL_RenderFillRect(renderer, &slot);
+
+    SDL_Rect fill = { slot.x, slot.y, (int)(slot.w * (pct / 100.0)), slot.h };
+    SDL_SetRenderDrawColor(renderer, 222, 180, 76, 255);
+    SDL_RenderFillRect(renderer, &fill);
+    if (fill.w > 0)
+    {
+        SDL_Rect gloss = { fill.x, fill.y, fill.w, std::max(1, fill.h / 3) };
+        SDL_SetRenderDrawColor(renderer, 252, 232, 160, 255);
+        SDL_RenderFillRect(renderer, &gloss);
+    }
+
+    // 文字：用 iOS 自带字体（这时候游戏的字体/素材还没加载完）
+    static TTF_Font* bootFont = nullptr;
+    static bool bootFontTried = false;
+    if (!bootFont && !bootFontTried)
+    {
+        bootFontTried = true;
+        if (TTF_WasInit() || TTF_Init() == 0)
+        {
+            static const char* kFonts[] = {
+                "/System/Library/Fonts/LanguageSupport/PingFang.ttc",
+                "/System/Library/Fonts/Core/PingFang.ttc",
+                "/System/Library/Fonts/LanguageSupport/Hiragino Sans GB.ttc",
+                "/System/Library/Fonts/Helvetica.ttc",
+            };
+            for (size_t i = 0; i < sizeof(kFonts) / sizeof(kFonts[0]); ++i)
+            {
+                bootFont = TTF_OpenFont(kFonts[i], 26);
+                if (bootFont) break;
+            }
+        }
+    }
+    auto putLine = [&](const char* utf8, int cx, int y, SDL_Color col) {
+        if (!bootFont || !utf8 || !*utf8) return;
+        SDL_Surface* sf = TTF_RenderUTF8_Blended(bootFont, utf8, col);
+        if (!sf) return;
+        SDL_Texture* tx = SDL_CreateTextureFromSurface(renderer, sf);
+        if (tx)
+        {
+            SDL_Rect dst = { cx - sf->w / 2, y, sf->w, sf->h };
+            SDL_RenderCopy(renderer, tx, nullptr, &dst);
+            SDL_DestroyTexture(tx);
+        }
+        SDL_FreeSurface(sf);
+    };
+    if (text && *text)
+        putLine(text, ow / 2, barY - barH * 4, SDL_Color{ 242, 226, 186, 255 });
+    char tail[64];
+    snprintf(tail, sizeof(tail), "%d%%", pct);
+    putLine(tail, ow / 2, barY + barH * 3, SDL_Color{ 200, 186, 150, 255 });
+
+    SDL_RenderPresent(renderer);
+}
+#else
+#define IosBootProgress(...) do {} while (0)
 #endif
 
 int main(int argc,char* argv[])
@@ -20235,6 +20325,7 @@ int main(int argc,char* argv[])
         gdxy2_ios_hide_home_indicator();
         // 记下启动时视图框的基线（之后只还原"偏离基线"的情况，不再每帧硬掰）
         gdxy2_ios_keep_view_fullscreen();
+        IosBootProgress(renderer, 8, "正在初始化…");
     }
     // 数据表自检：这些表都是全局对象、在 main() 之前就构造了，那时 cwd 还没切到可写目录，
     //   读不到就会被缓存成空表（地图名空白 / 没地图音乐 / 固定 NPC 全丢 / 装备栏 0 部位）。
@@ -20286,9 +20377,11 @@ int main(int argc,char* argv[])
         SDL_Quit();
         return 0;
     }
+    IosBootProgress(renderer, 20, "正在初始化音频…");
     if (!EnsureAudioInit())
         Log("[AUDIO] 初始化失败，登录页音效不可用\n");
 
+    IosBootProgress(renderer, 35, "正在打开存档…");
     if (!InitGameDatabase())
     {
         Log("[DB] 初始化失败: %s\n",GetDatabaseError().c_str());
@@ -20301,6 +20394,7 @@ int main(int argc,char* argv[])
 
     Log("[DB] 数据库初始化成功\n");
     IOS_LOG("[db] 初始化成功（存档目录 data/ 已就绪）\n");
+    IosBootProgress(renderer, 55, "正在初始化世界…");
     g_netAttached = PlayerWorld::Attach();
     Log("[NET] 世界同步 %s（槽位=%d）\n", g_netAttached ? "已加入" : "加入失败（仅单机）",
         PlayerWorld::SlotCount());
@@ -20318,6 +20412,7 @@ int main(int argc,char* argv[])
         else            Log("[MAP] 存档地图 %lld 在 lua 资源里不存在，回退默认图 %s\n", m, g_startMapFile.c_str());
     };
     std::vector<RoleBrief> roles0;
+    IosBootProgress(renderer, 65, "正在读取角色…");
     if (ListRoles(roles0, 6) && !roles0.empty() && LoadRole(roles0[0].id, role))
     {
         ApplyRoleSpawn(role);
@@ -20407,7 +20502,13 @@ int main(int argc,char* argv[])
     while (!debugSkipLogin && loginResult != LOGIN_ENTER_GAME)
     {
         if (!getenv("GDXY2_NOLOGINMUSIC")) PlayLoginMusic();
+        // 首轮：载入登录界面贴图是最费时的一步，先亮个进度条再干活
+        {
+            static bool firstLoginBuild = true;
+            if (firstLoginBuild) { firstLoginBuild = false; IosBootProgress(renderer, 80, "正在载入登录界面…"); }
+        }
         LoginScene login(renderer);
+        IosBootProgress(renderer, 96, "正在载入登录界面…");
         if (!loginPendingToast.empty())
         {
             login.ShowToast(loginPendingToast);
@@ -20522,6 +20623,7 @@ int main(int argc,char* argv[])
             printf("[LOGIN] 没有选中角色（id=%lld），用默认出生点/默认地图\n", loginRoleId);
         }
         IOS_LOG("[scene] 进入游戏场景 roleId=%lld\n", (long long)loginRoleId);
+        IosBootProgress(renderer, 99, "正在进入游戏…");
         RunGame(window, renderer, loginRoleId);
     }
     {

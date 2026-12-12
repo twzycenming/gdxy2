@@ -45,6 +45,10 @@ public:
     void Render();
     bool HitTest(int mx,int my) const;
 
+    // iOS 双击关窗判定用：最近 withinMs 内被按下的按钮是否盖住了这个点
+    //   （点在按钮上的"双击"不能当成"双击空白"）
+    static bool PressedAt(int mx, int my, Uint32 withinMs = 600);
+
     // ---- 2026-11 新增：把各窗口自己写的「拉伸贴图 + 文字 + 选中态」按钮并入同一控件 ----
     // 绘制矩形与命中矩形分离：标签按钮命中区固定 70x41，绘制区按选中态 41/32 高
     void SetDrawRect(int x, int y, int w, int h);
