@@ -10,7 +10,11 @@
 #include "DkLauncher.h"   // JcResizeGameWindow：多开外壳里改分辨率要连外壳一起改
 #include "core/IniConfig.h"   // 分辨率选择写入 gdxy2.ini [Display] Width/Height；多开外壳写 [Launcher] Enable
 #include "ChatBox.h"          // 多开外壳开关切换后的提示（聊天框黄字）
-#include <SDL2/SDL_syswm.h>   // 取游戏窗口的 HWND，交给外壳统一改尺寸
+#if defined(_WIN32)
+#include <SDL2/SDL_syswm.h>   // 只有 Win32 才有 WM（HWND/SetParent）；iOS/安卓没有
+                              //   注意：iOS 上这个头会 typedef struct _UIWindow UIWindow，
+                              //   和本项目的 C++ 类 UIWindow 撞名，编译直接报 typedef 重定义
+#endif
 
 #include <algorithm>
 #include <fstream>
