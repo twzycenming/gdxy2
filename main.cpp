@@ -269,8 +269,16 @@ static void RevealLauncherWindowOnce(SDL_Window* w)
         return;
     }
 
-    // 原生句柄走平台层：PC 返回 HWND，安卓返回 nullptr（下面的逻辑整块跳过）
+    // 原生句柄走平台层：PC 返回 HWND，安卓/iOS 返回 nullptr
     HWND hwnd = (HWND)plat::WindowNativeHandle(w);
+
+    // 移动端根本没有外壳窗口可等：直接显示，别让它干等 3 秒兜底（那 3 秒就是纯黑屏）
+    if (!hwnd)
+    {
+        SDL_ShowWindow(w);
+        g_launcherRevealDone = true;
+        return;
+    }
 
     if (hwnd && GetParent(hwnd)) { g_launcherRevealDone = true; return; }   // 已被外壳嵌入 → 外壳负责显示
     if (g_launcherRevealT0 == 0) g_launcherRevealT0 = SDL_GetTicks();
@@ -20279,6 +20287,16 @@ int main(int argc,char* argv[])
         Log("[CONFIG] %s [Launcher]Enable=%s → 多开标签=%s%s\n",
             iniPath.c_str(), iniHas ? (iniEnable ? "1" : "0") : "缺失(默认不启用)",
             g_launcherEnabled ? "启用" : "不启用", envNote.c_str());
+#if defined(GDXY2_IOS)
+        // iOS 没有"多开外壳"这回事：一旦按 ini 当成多开标签，窗口会以 SDL_WINDOW_HIDDEN 创建，
+        //   然后要等 RevealLauncherWindowOnce 里那个 3 秒兜底才显示 ——
+        //   真机表现就是"启动图/进度条之后，音乐响很久但一直黑屏，3 秒后画面才出来"。
+        if (g_launcherEnabled)
+        {
+            g_launcherEnabled = false;
+            Log("[CONFIG] iOS 不支持多开外壳，强制按单窗口运行（否则首帧要等 3 秒兜底才显示）\n");
+        }
+#endif
     }
     {
 #if !defined(GDXY2_ANDROID)
@@ -20576,6 +20594,7 @@ int main(int argc,char* argv[])
             if (firstLoginBuild) { firstLoginBuild = false; IosBootProgress(renderer, 44, "正在载入登录界面…"); }
         }
         LoginScene login(renderer);
+        IOS_LOG("[boot] LoginScene 构造完成 t=%u ms\n", (unsigned)SDL_GetTicks());
         if (!loginPendingToast.empty())
         {
             login.ShowToast(loginPendingToast);
@@ -20605,6 +20624,10 @@ int main(int argc,char* argv[])
                     Log("[LAUNCHER] 登录页标签已对齐（固定标题、assets loge.ico 图标）\n");
                 }
             }
+            #if defined(GDXY2_IOS)
+            // 分段计时：哪一段卡住就一眼看出来（只在超过 120ms 时打一行）
+            const Uint32 segT0 = SDL_GetTicks();
+#endif
             while(SDL_PollEvent(&e))
             {
                 inputs::FixEvent(e);
@@ -20614,6 +20637,9 @@ int main(int argc,char* argv[])
                 }
                 login.HandleEvent(e);
             }
+#if defined(GDXY2_IOS)
+            const Uint32 segT1 = SDL_GetTicks();
+#endif
             if (const char* dbg = getenv("GDXY2_UPDLOG"))
             {
                 (void)dbg;
@@ -20664,16 +20690,46 @@ int main(int argc,char* argv[])
             MaybeSaveFrameShot(renderer);
             canvas::Composite(renderer);
             RevealLauncherWindowOnce(window);
-            {   // iOS 诊断：登录页第一帧真的画出去了才算"没黑屏"
-                static int sFirst = 0;
-                if (sFirst < 2)
+#if defined(GDXY2_IOS)
+            {
+                // 分段日志：事件 / 网络轮询 / 更新 / 渲染 各自花了多久
+                const Uint32 segT2 = SDL_GetTicks();
+                static int sSegLog = 0;
+                if (sSegLog < 40)
                 {
-                    sFirst++;
-                    IOS_LOG("[frame] 登录页第 %d 帧已呈现\n", sFirst);
-                    // 登录界面这一帧已经出来了 → 撤掉原生启动遮罩
-                    if (sFirst == 1) gdxy2_ios_splash_hide();
+                    const Uint32 evMs   = segT1 - segT0;
+                    const Uint32 restMs = segT2 - segT1;
+                    if (sSegLog < 6 || evMs > 120 || restMs > 120)
+                        IOS_LOG("[seg] #%d 事件=%u ms 其余(轮询/更新/渲染)=%u ms\n",
+                                sSegLog, (unsigned)evMs, (unsigned)restMs);
+                    sSegLog++;
                 }
             }
+            {
+                // 登录页的帧率/卡顿观测：帧间隔一超 200ms 就打一行，
+                //   同时用"连续稳定出帧"来判断什么时候才敢撤掉原生遮罩——
+                //   只要还在卡，遮罩就继续盖着，宁可多盖一秒也别让人看黑屏。
+                static Uint32 sFirstTick = 0, sLastTick = 0;
+                static int sFrames = 0;
+                static bool sHidden = false;
+                const Uint32 now = SDL_GetTicks();
+                if (sFrames == 0) sFirstTick = now;
+                const Uint32 dt = sLastTick ? (now - sLastTick) : 0;
+                sLastTick = now;
+                ++sFrames;
+                if (sFrames <= 4 || dt > 200)
+                    IOS_LOG("[frame] #%d t=%u dt=%u ms\n", sFrames, (unsigned)(now - sFirstTick),
+                            (unsigned)dt);
+                if (!sHidden && sFrames >= 6 &&
+                    (now - sFirstTick) >= 700 && dt < 200)
+                {
+                    sHidden = true;
+                    IOS_LOG("[frame] 出帧稳定（%d 帧 / %u ms），撤掉启动遮罩\n",
+                            sFrames, (unsigned)(now - sFirstTick));
+                    gdxy2_ios_splash_hide();
+                }
+            }
+#endif
         }
         loginResult = login.GetResult();
         if (loginResult != LOGIN_ENTER_GAME) break;

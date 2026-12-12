@@ -24,9 +24,14 @@
 
 #include <stddef.h>
 
+// 直接借用 ios_entry.c 里的启动日志（写在 Documents/gdxy2_boot.log）。
+// 注意这边不能 include 那个头，签名对得上就行。
+void gdxy2_ios_log(const char* fmt, ...);
+
 static UIWindow*  g_splashWindow = nil;
 static UILabel*   g_splashLabel  = nil;
 static UIImageView* g_splashImage = nil;
+static int        g_splashShown  = 0;
 
 // 深色底 + 金字的配色，和 LaunchImage.png / SDL 进度条保持一致
 static UIColor* SplashBg(void)
@@ -36,6 +41,17 @@ static UIColor* SplashBg(void)
 static UIColor* SplashGold(void)
 {
     return [UIColor colorWithRed:(214.0 / 255.0) green:(182.0 / 255.0) blue:(110.0 / 255.0) alpha:1.0];
+}
+
+// 启动图：先按名字找（.app 根目录里的 LaunchImage.png），
+//   找不到再按路径直读（imageNamed 对散装 png 偶尔会失手）。
+static UIImage* SplashImage(void)
+{
+    UIImage* img = [UIImage imageNamed:@"LaunchImage"];
+    if (img) return img;
+    NSString* p = [[NSBundle mainBundle] pathForResource:@"LaunchImage" ofType:@"png"];
+    if (p) return [UIImage imageWithContentsOfFile:p];
+    return nil;
 }
 
 static void SplashBuild(NSString* text)
@@ -51,7 +67,7 @@ static void SplashBuild(NSString* text)
     vc.view.frame = screen;
 
     // 启动图（就是 Info.plist 里 UILaunchScreen 指向的那张），居中、原尺寸
-    UIImage* img = [UIImage imageNamed:@"LaunchImage"];
+    UIImage* img = SplashImage();
     if (img)
     {
         UIImageView* iv = [[UIImageView alloc] initWithImage:img];
@@ -62,6 +78,8 @@ static void SplashBuild(NSString* text)
         [vc.view addSubview:iv];
         g_splashImage = iv;
     }
+    gdxy2_ios_log("[splash] 建遮罩 屏幕=%.0fx%.0f 启动图=%s\n",
+                  screen.size.width, screen.size.height, img ? "OK" : "缺失");
 
     // 下面一行状态文字（启动图里已经画了「正在启动…」，这里换成实时的阶段说明）
     CGRect labelRect = CGRectMake(0, screen.size.height - 34.0, screen.size.width, 22.0);
@@ -76,10 +94,13 @@ static void SplashBuild(NSString* text)
 
     win.rootViewController = vc;
     win.userInteractionEnabled = NO;   // 只做遮罩，不吃触摸
+    win.hidden = NO;
     [win makeKeyAndVisible];
 
     g_splashWindow = win;
     g_splashLabel = lb;
+    gdxy2_ios_log("[splash] 窗口已挂上 hidden=%d 层级=%.0f\n",
+                  (int)win.hidden, (double)win.windowLevel);
 }
 
 // 显示 / 更新文字。重复调用只改文字，不会重复建窗口。
@@ -95,6 +116,16 @@ void gdxy2_ios_splash_show(const char* textUtf8)
         if (g_splashWindow)
         {
             if (g_splashLabel) g_splashLabel.text = t;
+            // 有些时点 makeKeyAndVisible 会被后来的窗口顶掉 / 被系统忽略，
+            //   每次更新文字时顺手确认一次"还在显示、还在最上层"。
+            if (g_splashWindow.hidden || !g_splashWindow.isKeyWindow)
+            {
+                g_splashWindow.hidden = NO;
+                [g_splashWindow makeKeyAndVisible];
+                if (++g_splashShown <= 3)
+                    gdxy2_ios_log("[splash] 重新置顶（hidden=%d key=%d）\n",
+                                  (int)g_splashWindow.hidden, (int)g_splashWindow.isKeyWindow);
+            }
             return;
         }
         SplashBuild(t);
@@ -112,6 +143,7 @@ void gdxy2_ios_splash_hide(void)
         g_splashImage = nil;
         win.hidden = YES;
         win.rootViewController = nil;
+        gdxy2_ios_log("[splash] 已撤掉遮罩\n");
 
         // 遮罩窗口之前是 keyWindow，撤掉之后把 key 还给剩下那个（SDL 的窗口），
         //   否则输入框/输入法可能收不到键盘焦点。
@@ -121,6 +153,7 @@ void gdxy2_ios_splash_hide(void)
             if (w != win && !w.hidden)
             {
                 [w makeKeyAndVisible];
+                gdxy2_ios_log("[splash] key 交还给 boot 窗口 %p\n", (void*)w);
                 break;
             }
         }
