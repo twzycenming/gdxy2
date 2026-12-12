@@ -14475,38 +14475,6 @@ std::function<void()> openDivineFn;
                 if (!uiConsumed && e.type == SDL_MOUSEBUTTONDOWN)
                 {
                     if (inBattle) continue;   // ★ 战斗中鼠标不作用于地图
-#if defined(GDXY2_IOS)
-                    // 手机上没有右键：地图空白处双击 = 关闭"给予 / 交易 / 队伍"这几个常驻窗
-                    //   （底部三个按钮 Alt+G / Alt+X / Alt+T 打开它们后，原来只能右键关）
-                    if (e.button.button == SDL_BUTTON_LEFT)
-                    {
-                        static Uint32 lastMapTap = 0;
-                        static int lastMapX = -9999, lastMapY = -9999;
-                        const Uint32 now2 = SDL_GetTicks();
-                        const int ax = e.button.x > lastMapX ? e.button.x - lastMapX : lastMapX - e.button.x;
-                        const int ay = e.button.y > lastMapY ? e.button.y - lastMapY : lastMapY - e.button.y;
-                        if (lastMapTap != 0 && ax < 40 && ay < 40 && now2 - lastMapTap < 400)
-                        {
-                            lastMapTap = 0;
-                            bool closedAny = false;
-                            if (giveWindow.IsOpen())  { giveWindow.Close();  closedAny = true; }
-                            if (tradeWindow.IsOpen()) { tradeWindow.Close(); closedAny = true; }
-                            if (teamWindow.IsOpen())  { teamWindow.Close();  closedAny = true; }
-                            if (closedAny)
-                            {
-                                ChatBox::Get().AddInfo("#Y（双击地图）已关闭窗口");
-                                Log("[TAP] iOS 双击地图 → 关闭 给予/交易/队伍 窗口\n");
-                                continue;
-                            }
-                        }
-                        else
-                        {
-                            lastMapTap = now2;
-                            lastMapX = e.button.x;
-                            lastMapY = e.button.y;
-                        }
-                    }
-#endif
                     // 自检：GDXY2_UITEST=1 时把"地图真的收到点击"打出来，
                     //   用来验证「点伙伴窗口会不会穿透到地面/角色去走路」
                     if (getenv("GDXY2_UITEST"))
@@ -20084,12 +20052,30 @@ static void IosBootProgress(SDL_Renderer* renderer, int pct, const char* text)
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
 
+    static Uint32 bootT0 = 0;
+    static Uint32 shownMs = 0;
+    const Uint32 tNow = SDL_GetTicks();
+    if (!bootT0) bootT0 = tNow;
+
+    // 有东西在动才不会让人以为卡死：每个阶段至少停 70ms（总量封顶 700ms，
+    //   iOS 本身很快时也不会把启动拖慢太多）
+    if (shownMs < 700) { SDL_Delay(70); shownMs += 70; }
+
     // 加载期间积压的触摸事件直接丢掉，别让事件队列堆住
     { SDL_Event ev; while (SDL_PollEvent(&ev)) { } }
 
     int ow = 0, oh = 0;
     SDL_GetRendererOutputSize(renderer, &ow, &oh);
-    if (ow <= 0 || oh <= 0) return;
+    if (ow <= 0 || oh <= 0)
+    {
+        // 有的驱动/时间点拿不到输出尺寸，退到窗口尺寸，再不行就用常见手机分辨率
+        SDL_Window* w = SDL_RenderGetWindow(renderer);
+        if (w) SDL_GetWindowSize(w, &ow, &oh);
+        if (ow <= 0 || oh <= 0) { ow = 852; oh = 393; }
+    }
+
+    IOS_LOG("[boot] %d%% +%u ms  %s\n", pct, (unsigned)(SDL_GetTicks() - bootT0),
+            text ? text : "");
 
     SDL_SetRenderDrawColor(renderer, 12, 10, 8, 255);
     SDL_RenderClear(renderer);
@@ -20165,6 +20151,8 @@ int main(int argc,char* argv[])
 {
 #if defined(GDXY2_IOS)
     gdxy2_ios_prepare();
+    // 计时基准：从这里到第一帧画出来之间的耗时都记进 [boot]，便于定位黑屏到底卡在哪
+    IOS_LOG("[boot] main 开始 t=%u ms\n", (unsigned)SDL_GetTicks());
 #endif
 #ifndef GDXY2_RELEASE
     SetConsoleOutputCP(CP_UTF8);
@@ -20302,6 +20290,7 @@ int main(int argc,char* argv[])
     SDL_SetHint(SDL_HINT_IME_SHOW_UI, "1");
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
     SDL_Init(SDL_INIT_VIDEO);
+    IOS_LOG("[boot] SDL_Init 完成 t=%u ms\n", (unsigned)SDL_GetTicks());
     srand((unsigned)(time(nullptr) ^ (long)SDL_GetTicks()));
     SDL_Window* window = SDL_CreateWindow(
         "Game",
@@ -20344,6 +20333,7 @@ int main(int argc,char* argv[])
         return 1;
     }
 #if defined(GDXY2_IOS)
+    IOS_LOG("[boot] renderer 就绪 t=%u ms\n", (unsigned)SDL_GetTicks());
     {
         int iw = 0, ih = 0, ow = 0, oh = 0;
         SDL_RendererInfo ri;
