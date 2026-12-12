@@ -160,7 +160,8 @@ add_executable(gdxy2 MACOSX_BUNDLE
 target_include_directories(gdxy2 PRIVATE
     "${GD_ROOT}/platform/android_include"
     "${GD_ROOT}/platform"
-    "${GD_ROOT}/include")
+    "${GD_ROOT}/include"
+    "${GD_ROOT}/src")
 file(GLOB GD_INC_SUBDIRS LIST_DIRECTORIES true "${GD_ROOT}/include/*")
 foreach(_d IN LISTS GD_INC_SUBDIRS)
     if(IS_DIRECTORY "${_d}")
@@ -249,6 +250,7 @@ set_target_properties(gdxy2 PROPERTIES
     XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "15.0"
     XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
     XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME ""
+    XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "com.GGELUA.game"
     XCODE_ATTRIBUTE_ENABLE_USER_SCRIPT_SANDBOXING "NO")
 
 # 图标：直接放 .app 根，靠 Info.plist 的 CFBundleIconFiles 找（不搞 Assets.xcassets，
