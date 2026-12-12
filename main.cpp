@@ -1255,15 +1255,19 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
             }
         });
         auto LayoutTextBox = [&](int w, int h) {
-            box.SetPosition(75, h - 25);
+            // iOS：输入框要跟着「左侧 UI 右移 + 底栏上抬」一起挪，否则光标起点还在老位置
+            //   （用户反馈：底栏背景右移了，但点进输入框后光标仍从原来那个 x 起）。
+            const int safeL = ui::SafeLeft();
+            const int safeB = ui::SafeBottom();
+            box.SetPosition(75 + safeL, h - 25 - safeB);
             // 框长自适应：右边界不能压到右下角那排交互控件（表情按钮 + 11 个 HUD 按钮），
             // 否则 640x480 下这几格会被输入框吃掉鼠标点击（lua 里是各自独立的控件，互不遮挡）。
-            //   表情按钮左边界 = (屏宽-323) - 46          （GameUI::RenderEmoteButton 的口径）
-            //   HUD 按钮条左边界 = 屏宽 - 317              （GameUI 第 1 个按钮的 x）
-            const int emoteLeft = (w - 323) - 46;
-            const int hudLeft   = w - 317;
+            //   表情按钮左边界 = (屏宽-323-SafeRight) - 46          （GameUI::RenderEmoteButton 的口径）
+            //   HUD 按钮条左边界 = 屏宽 - 317 - SafeRight            （GameUI 第 1 个按钮的 x）
+            const int emoteLeft = (w - 323 - ui::SafeRight()) - 46;
+            const int hudLeft   = w - 317 - ui::SafeRight();
             const int rightLimit = (emoteLeft < hudLeft ? emoteLeft : hudLeft) - 6;
-            int boxW = rightLimit - 75;
+            int boxW = rightLimit - (75 + safeL);
             if (boxW < 120) boxW = 120;    // 屏幕太窄时至少留能打字的宽度
             box.SetWidth(boxW);
         };
@@ -13902,6 +13906,37 @@ std::function<void()> openDivineFn;
             while (SDL_PollEvent(&e))
             {
                 inputs::FixEvent(e);   // 安卓：触摸/鼠标坐标先换算回 800x600 画布
+#if defined(GDXY2_IOS)
+                // 诊断：坐标空间必须和布局一致（window/drawable 都要等于 SCREEN_W/H，
+                //   否则右下角按钮、登录页/建角页的输入框就会"看得见点不到"）
+                {
+                    static int geomLogged = 0;
+                    if (!geomLogged)
+                    {
+                        geomLogged = 1;
+                        int ww = 0, wh = 0, ow = 0, oh = 0;
+                        SDL_GetWindowSize(window, &ww, &wh);
+                        SDL_GetRendererOutputSize(renderer, &ow, &oh);
+                        IOS_LOG("[geom] window=%dx%d drawable=%dx%d SCREEN=%dx%d safe=%d/%d/%d/%d\n",
+                                ww, wh, ow, oh, SCREEN_W, SCREEN_H,
+                                ui::SafeLeft(), ui::SafeRight(), ui::SafeTop(), ui::SafeBottom());
+                    }
+                    static int clickLogged = 0;
+                    if (e.type == SDL_MOUSEBUTTONDOWN && clickLogged < 30)
+                    {
+                        ++clickLogged;
+                        IOS_LOG("[click] (%d,%d) btn=%d\n", e.button.x, e.button.y, e.button.button);
+                    }
+                }
+#endif
+                // ---- iOS：手指拖窗口 ----
+                //   SDL 的「触摸→鼠标」合成在 iOS 上不一定带 MOUSEMOTION，窗口的鼠标拖动
+                //   在真机上经常拖不动；这里直接用 SDL_FINGER* 事件拖（按住窗口顶部标题条），
+                //   手机上屏幕矮、窗口底部按钮看不见时，把窗口往上一拖就能看到。
+                if (e.type == SDL_FINGERDOWN || e.type == SDL_FINGERMOTION || e.type == SDL_FINGERUP) {
+                    if (uiManager.HandleFingerEvent(e, SCREEN_W, SCREEN_H))
+                        continue;
+                }
                 if (e.type == SDL_QUIT) {
                     // 点窗口关闭按钮：调试阶段直接退出（不再弹「确定要退出游戏吗？」）。
                     // 需要恢复 lua 口径的二次确认时，启动前设 GDXY2_EXITCONFIRM=1。
@@ -14061,23 +14096,24 @@ std::function<void()> openDivineFn;
                     if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESIZED)
                     {
 #if defined(GDXY2_IOS)
-                        // iOS：软键盘弹出时 UIKit/SDL 会把窗口压小并发一次 RESIZED，
-                        //   跟着它重排就会变成"输入法把整个画面顶起来"。
-                        //   注意：只忽略事件没用（UIKit 已经把视图压小了），也不能靠每帧去掰
-                        //   view.frame —— 那样会和 SDL 自己的布局互相对抗，出现整屏闪烁。
-                        //   正确做法：用 SDL 自己的接口把窗口尺寸设回原值，
-                        //   让 view 边框由 SDL 一次性恢复，只有一个"改尺寸的人"。
+                        // iOS：软键盘弹出时 UIKit 会把 rootViewController.view 压小/上移并发一次
+                        //   RESIZED，跟着它重排就成了"输入法把整个画面顶起来"。
+                        //   第九版教训：这里调 SDL_SetWindowSize() 会把 SDL 内部窗口尺寸改成
+                        //   393 而真实视图只有 ~368，两边坐标系对不上 —— 表现就是
+                        //   右下角按钮点不到、登录/建角页的输入框和随机名称按钮很难点中。
+                        //   所以这一版：**不碰 SDL 的窗口尺寸**，只在每帧把 view 框钉回 window.bounds
+                        //   （见主循环末尾的 gdxy2_ios_keep_view_fullscreen()），
+                        //   键盘就只是浮在游戏画面上，坐标空间始终是 852x393。
                         {
                             static int iRestore = 0;
                             if (iRestore < 20)
                             {
-                                IOS_LOG("[wnd] 收到 %dx%d，恢复窗口尺寸 %dx%d\n",
+                                IOS_LOG("[wnd] 忽略尺寸变化 %dx%d（保持 %dx%d）\n",
                                         e.window.data1, e.window.data2, SCREEN_W, SCREEN_H);
                                 ++iRestore;
                             }
                         }
-                        SDL_SetWindowSize(window, SCREEN_W, SCREEN_H);
-                        gdxy2_ios_keep_view_fullscreen();   // 尺寸已一致时内部直接返回
+                        gdxy2_ios_keep_view_fullscreen();
 #else
                         // 安卓：data1/data2 是物理分辨率（如 1080x2400），画布恒 800x600，
                         //       拿它覆盖布局尺寸会把所有 UI/判定坐标冲乱
@@ -19071,6 +19107,14 @@ std::function<void()> openDivineFn;
             uiManager.Update();
             confirmDialog.Update(dt);
             npcDialog.Update(dt);
+
+#if defined(GDXY2_IOS)
+            // ---- iOS：每帧把视图框钉回窗口 bounds ----
+            //   软键盘弹出时 UIKit 想把视图压小/上移（这就是"画面被顶起来"），这里每帧掰回去：
+            //   尺寸已经一致时内部直接 return，不会有多余的 setFrame，所以不会闪；
+            //   键盘动画期间 UIKit 每帧改、我们每帧掰回，视觉上画面一动不动。
+            gdxy2_ios_keep_view_fullscreen();
+#endif
 
 #if !defined(GDXY2_ANDROID)
             // ---- 静默后台更新：下载 + 身份校验完成后才弹窗，绝不阻塞进游戏 ----

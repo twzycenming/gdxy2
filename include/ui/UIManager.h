@@ -13,6 +13,10 @@ public:
 
     bool HandleEvent(const SDL_Event& e);
 
+    // iOS 专用：手指拖窗口（SDL_FINGER* 事件的触摸点 0~1 归一化，换算成窗口坐标后
+    //   交给最上层窗口拖动）。返回 true 表示这次事件被拖动吃掉。
+    bool HandleFingerEvent(const SDL_Event& e, int screenW, int screenH);
+
     void Update();//更新
 
     void Render();//显示

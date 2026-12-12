@@ -1,5 +1,7 @@
 #include "UIWindow.h"
 
+#include <cmath>
+
 UIWindow* UIWindow::s_activeWindow = nullptr;
 
 UIWindow::UIWindow()
@@ -54,6 +56,64 @@ bool UIWindow::IsActive() const
 bool UIWindow::IsDragArea(int mx, int my) const
 {
     return IsInWindow(mx, my);
+}
+
+bool UIWindow::HandleFingerDrag(const SDL_Event& e, int screenW, int screenH)
+{
+    if (!isOpen)
+        return false;
+    if (screenW <= 0 || screenH <= 0)
+        return false;
+
+    auto px = [&](float v) { return (int)std::lround(v * (float)screenW); };
+    auto py = [&](float v) { return (int)std::lround(v * (float)screenH); };
+
+    switch (e.type)
+    {
+    case SDL_FINGERDOWN:
+    {
+        const int x = px(e.tfinger.x);
+        const int y = py(e.tfinger.y);
+
+        // 热区：窗口顶部 30px（标题条）。用窗口自身矩形判断横向范围，
+        //   避免和窗口里的按钮/格子抢手指。
+        const int bandH = 30;
+        if (y < windowY || y > windowY + bandH)
+            return false;
+        if (!IsInWindow(x, windowY + bandH / 2))
+            return false;
+
+        s_activeWindow = this;
+
+        fingerDragging_ = true;
+        fingerStartX_ = x;
+        fingerStartY_ = y;
+        dragOriginX = windowX;
+        dragOriginY = windowY;
+        return true;
+    }
+    case SDL_FINGERMOTION:
+    {
+        if (!fingerDragging_)
+            return false;
+        const int x = px(e.tfinger.x);
+        const int y = py(e.tfinger.y);
+        windowX = dragOriginX + (x - fingerStartX_);
+        windowY = dragOriginY + (y - fingerStartY_);
+        OnMove();
+        return true;
+    }
+    case SDL_FINGERUP:
+    {
+        if (!fingerDragging_)
+            return false;
+        fingerDragging_ = false;
+        return true;
+    }
+    default:
+        break;
+    }
+    return false;
 }
 
 void UIWindow::OnMove()

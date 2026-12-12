@@ -107,6 +107,27 @@ bool UIManager::HandleEvent(const SDL_Event& e)
     return false;
 }
 
+bool UIManager::HandleFingerEvent(const SDL_Event& e, int screenW, int screenH)
+{
+#if defined(GDXY2_IOS)
+    // 只有这三种触摸事件参与拖窗
+    if (e.type != SDL_FINGERDOWN && e.type != SDL_FINGERMOTION && e.type != SDL_FINGERUP)
+        return false;
+
+    // 正在拖的那个窗口优先（手指可能已经移出窗口矩形）
+    for (auto it = windows.rbegin(); it != windows.rend(); ++it)
+    {
+        UIWindow* w = *it;
+        if (w && w->IsOpen() && w->HandleFingerDrag(e, screenW, screenH))
+            return true;
+    }
+    return false;
+#else
+    (void)e; (void)screenW; (void)screenH;
+    return false;
+#endif
+}
+
 void UIManager::Update()
 {
     for(auto* w : windows)
