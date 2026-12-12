@@ -10,9 +10,7 @@
 #include "DkLauncher.h"   // JcResizeGameWindow：多开外壳里改分辨率要连外壳一起改
 #include "core/IniConfig.h"   // 分辨率选择写入 gdxy2.ini [Display] Width/Height；多开外壳写 [Launcher] Enable
 #include "ChatBox.h"          // 多开外壳开关切换后的提示（聊天框黄字）
-#if !defined(GDXY2_IOS)
 #include <SDL2/SDL_syswm.h>   // 取游戏窗口的 HWND，交给外壳统一改尺寸
-#endif
 
 #include <algorithm>
 #include <fstream>
@@ -302,6 +300,17 @@ void SystemWindow::Layout()
     sliderRect_.h = 18;
 
     LayoutQuit();
+    LayoutMobile();
+}
+
+// 移动端「边距调节」按钮：左列 y=312 那排只有「接受组队」复选框（标签从 x≈165 起），
+//   x=26..144 这块是空白，正好放一个 118x26 的按钮，不压任何烘焙文字。
+void SystemWindow::LayoutMobile()
+{
+    mobileRect_.x = windowX + 26;
+    mobileRect_.y = windowY + 312;
+    mobileRect_.w = 118;
+    mobileRect_.h = 26;
 }
 
 void SystemWindow::LayoutQuit()
@@ -518,6 +527,30 @@ void SystemWindow::Render()
         const SDL_Rect qbox{ quitRect_.x, quitRect_.y, quitRect_.w, quitRect_.h };
         TextRender::Get().DrawIn("退出游戏", qbox, qt);
     }
+
+    // ---- 移动端「边距调节」按钮（只有注入回调 = 移动端才画）----
+    if (mobileRect_.w > 0 && onMobileLayout_)
+    {
+        const bool hov = mobileHover_;
+        UiDraw::Fill(r_, mobileRect_.x, mobileRect_.y, mobileRect_.w, mobileRect_.h,
+                     hov ? 96 : 58, hov ? 44 : 26, hov ? 22 : 15, 235);
+
+        const Uint8 er = hov ? 226 : 146;
+        const Uint8 eg = hov ? 196 : 124;
+        const Uint8 eb = hov ? 96  : 58;
+        UiDraw::Fill(r_, mobileRect_.x, mobileRect_.y, mobileRect_.w, 1, er, eg, eb, 255);
+        UiDraw::Fill(r_, mobileRect_.x, mobileRect_.y + mobileRect_.h - 1, mobileRect_.w, 1, er, eg, eb, 255);
+        UiDraw::Fill(r_, mobileRect_.x, mobileRect_.y, 1, mobileRect_.h, er, eg, eb, 255);
+        UiDraw::Fill(r_, mobileRect_.x + mobileRect_.w - 1, mobileRect_.y, 1, mobileRect_.h, er, eg, eb, 255);
+
+        TextStyle mt;
+        mt.size   = 14;
+        mt.bold   = true;
+        mt.align  = TextAlign::Center;
+        mt.shadow = true;
+        mt.color  = hov ? SDL_Color{ 255, 246, 205, 255 } : SDL_Color{ 240, 224, 170, 255 };
+        TextRender::Get().DrawIn("边距调节", mobileRect_, mt);
+    }
 }
 
 bool SystemWindow::HandleEvent(const SDL_Event& e)
@@ -563,6 +596,34 @@ bool SystemWindow::HandleEvent(const SDL_Event& e)
             {
                 Log("[SYS] 退出游戏按钮 点击 → 保存存档后退出\n");
                 onQuit_();          // RunGame 注入：RoleSaveData + running=false
+                return true;
+            }
+        }
+    }
+
+    // ---- 移动端「边距调节」按钮（放在「窗口内空白左键吃掉」之前）----
+    if (mobileRect_.w > 0 && onMobileLayout_)
+    {
+        const bool inMob = mx >= mobileRect_.x && mx < mobileRect_.x + mobileRect_.w &&
+                           my >= mobileRect_.y && my < mobileRect_.y + mobileRect_.h;
+        if (e.type == SDL_MOUSEMOTION)
+        {
+            mobileHover_ = inMob;
+        }
+        else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT && inMob)
+        {
+            mobileArmed_ = true;
+            consumed = true;
+        }
+        else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT)
+        {
+            const bool fire = mobileArmed_ && inMob;
+            mobileArmed_ = false;
+            if (inMob) consumed = true;
+            if (fire)
+            {
+                Log("[SYS] 边距调节按钮 点击 → 打开移动端边距调节界面\n");
+                onMobileLayout_();
                 return true;
             }
         }

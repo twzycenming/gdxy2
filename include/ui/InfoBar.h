@@ -27,6 +27,9 @@ public:
 
     bool Init(SDL_Renderer* renderer, int screenW, int screenH);
     void SetScreenSize(int w, int h);
+    // 移动端安全区：整条信息栏整体右移，避开刘海与圆角（PC/安卓偏移恒为 0）。
+    //   public：移动端「边距调节」界面改了两侧微调后要能立刻重排 / 让按钮能落到新位置。
+    void ApplySafeOffset();
 
     // 每帧由 main 同步：地图号 / 地图名 / 玩家格 X / 玩家 lua 底边格 Y
     void SetWorld(int mapId, const std::string& mapName, int tileX, int luaTileY);
@@ -50,8 +53,6 @@ private:
     void DrawStaticIcons();
     void DrawText();
     void DrawSmallButtonLabel(const WasButton& btn, const std::string& text);
-    // 移动端安全区：整条信息栏整体右移/下移，避开刘海与圆角（PC/安卓偏移恒为 0）
-    void ApplySafeOffset();
 
 private:
     SDL_Renderer* r_ = nullptr;

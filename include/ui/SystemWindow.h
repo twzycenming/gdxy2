@@ -62,6 +62,12 @@ public:
     // 自检入口：GDXY2_SYSQUIT=1 直接走按钮的同一入口
     void ClickQuitForTest() { if (onQuit_) onQuit_(); }
 
+    // 移动端「边距调节」按钮（本工程新增，iPhone 刘海屏专用）：
+    //   点击后打开单独的 MobileLayoutWindow（调两侧 UI 与屏幕边缘的距离）。
+    //   只有注入过回调（= 移动端）才画这个按钮；PC/安卓不注入 → 不显示、不占点击。
+    void SetMobileLayoutHandler(std::function<void()> fn) { onMobileLayout_ = std::move(fn); }
+    bool HasMobileLayout() const { return (bool)onMobileLayout_; }
+
     void Render() override;
     bool HandleEvent(const SDL_Event& e) override;
 
@@ -90,6 +96,7 @@ private:
     void SetSliderValue(int v);
 
     void LayoutQuit();                // 退出按钮定位（右下空白区）
+    void LayoutMobile();              // 移动端「边距调节」按钮定位（左下空白区）
 
 private:
     RoleInfo* role_ = nullptr;
@@ -123,6 +130,12 @@ private:
     bool      quitHover_ = false;
     bool      quitArmed_ = false;     // 在按钮内按下，抬起才触发（避免拖窗口误退出）
     std::function<void()> onQuit_;
+
+    // 移动端「边距调节」按钮：左列 y=312 那排「接受组队」复选框左边的空白区
+    SDL_Rect  mobileRect_{ 0, 0, 0, 0 };
+    bool      mobileHover_ = false;
+    bool      mobileArmed_ = false;
+    std::function<void()> onMobileLayout_;
 
     int screenW_ = 0, screenH_ = 0;
 };

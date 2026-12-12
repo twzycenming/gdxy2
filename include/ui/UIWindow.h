@@ -14,7 +14,7 @@ public:
     //   （等于"空白处也能拖"，不再只有顶部标题条能拖）；只点一下不动的话，
     //   仍然照常触发按钮/格子点击。手机上屏幕矮，窗口底部按钮在屏幕外时，
     //   把窗口往上拖就能露出来。返回 true 表示这次触摸被拖动吃掉。
-    bool HandleFingerDrag(const SDL_Event& e, int screenW, int screenH);
+    virtual bool HandleFingerDrag(const SDL_Event& e, int screenW, int screenH);
 
     virtual void Update() {}
     virtual void Render() = 0;

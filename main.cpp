@@ -93,6 +93,7 @@ static void IosBootProgress(struct SDL_Renderer* renderer, int pct, const char* 
 #include "InputWindow.h"    // 输入窗口（lua 界面\窗口\界面\输入窗口.lua）
 #include "QuestWindow.h"    // 任务窗（lua 界面\窗口\界面\界面_任务.lua，多级菜单走 TreeList）
 #include "SystemWindow.h"   // 系统设置窗（lua 界面_系统.lua，多选按钮 + 音量滑块）
+#include "ui/MobileLayoutWindow.hpp"  // 移动端「两侧边距调节」界面（iPhone 刘海屏专用）
 #include "GiveWindow.h"     // 给予窗（lua 界面_给予.lua）
 #include "TradeWindow.h"    // 交易窗（lua 界面_交易.lua）
 #include "PetWindow.h"      // 宠物窗（lua 界面_宠物.lua）
@@ -2016,6 +2017,7 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
         InputWindow  inputWindow;    // 输入窗口（更名卡等，模态）
         QuestWindow  questWindow;    // 任务（多级菜单：TreeList）
         SystemWindow systemWindow;   // 系统设置（lua 界面_系统.lua）
+        MobileLayoutWindow mobileLayoutWindow;   // 移动端「两侧边距调节」界面（iPhone 刘海屏）
         GiveWindow   giveWindow;     // 给予（lua 界面_给予.lua）
         TradeWindow  tradeWindow;    // 交易（lua 界面_交易.lua）
         PetWindow    petWindow;      // 宠物（lua 界面_宠物.lua）
@@ -2064,6 +2066,7 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
         uiManager.AddWindow(&questWindow);
         uiManager.AddWindow(&systemWindow);
         systemWindow.SetWindow(window);   // 分辨率单选按钮改主窗口尺寸
+        uiManager.AddWindow(&mobileLayoutWindow);   // 移动端边距调节（平时不开，系统窗里按钮打开）
         uiManager.AddWindow(&giveWindow);
         uiManager.AddWindow(&tradeWindow);
         uiManager.AddWindow(&petWindow);
@@ -5651,6 +5654,45 @@ std::function<void()> openDivineFn;
         
         GameUI gameUI;
         gameUI.Init(renderer,SCREEN_W,SCREEN_H);//加载UI按钮
+
+        // ---- 移动端「两侧边距调节」界面（系统窗 → 边距调节 按钮打开）----
+        //   滑块实时改 ui:: 的两侧微调值，这里负责把所有依赖安全区的控件重新排一遍；
+        //   松手/重置/退出时把偏移写进 gdxy2.ini [MobileUI]，下次启动直接生效。
+        //   PC / 安卓 ui::IsMobileUI() 为 false，系统窗里那个按钮根本不画。
+        mobileLayoutWindow.SetRenderer(renderer);
+        mobileLayoutWindow.onApply = [&](int l, int r) {
+            ui::SetSideAdjust(l - ui::BaseLeft(), r - ui::BaseRight());
+            gameUI.Resize(SCREEN_W, SCREEN_H);            // 右下 11 按钮 / 表情 / 频道 / 状态栏
+            gameUI.infoBar.ApplySafeOffset();             // 左上信息栏
+            ChatBox::Get().Resize(SCREEN_W, SCREEN_H);    // 左下聊天面板
+            LayoutTextBox(SCREEN_W, SCREEN_H);            // 底部输入框（起点/宽度/右边界）
+            Log("[MOBILE] 边距 左=%d 右=%d → 实际内缩 左=%d 右=%d\n",
+                l, r, ui::SafeLeft(), ui::SafeRight());
+        };
+        mobileLayoutWindow.onSave = [](int l, int r) {
+            const bool okL = IniConfig::SetInt("gdxy2.ini", "MobileUI", "LeftAdj",  l - ui::BaseLeft());
+            const bool okR = IniConfig::SetInt("gdxy2.ini", "MobileUI", "RightAdj", r - ui::BaseRight());
+            Log("[MOBILE] 边距写入 gdxy2.ini [MobileUI] 左=%d 右=%d → %s\n",
+                l - ui::BaseLeft(), r - ui::BaseRight(), (okL && okR) ? "成功" : "失败");
+        };
+        if (ui::IsMobileUI())
+        {
+            systemWindow.SetMobileLayoutHandler([&]() {
+                systemWindow.Close();                    // 先收起系统窗，别两层叠着
+                mobileLayoutWindow.OpenCentered(SCREEN_W, SCREEN_H);
+                uiManager.BringToFront(&mobileLayoutWindow);
+            });
+            // 自检入口：GDXY2_MOBILEMARGIN="左,右" 启动即套用（不用手拖滑块）
+            if (const char* mm = getenv("GDXY2_MOBILEMARGIN"))
+            {
+                int l = ui::SafeLeft(), r = ui::SafeRight();
+                if (sscanf(mm, "%d,%d", &l, &r) >= 1)
+                {
+                    mobileLayoutWindow.ApplyForTest(l, r);
+                    mobileLayoutWindow.onSave(l, r);
+                }
+            }
+        }
 
         // 左上信息栏按钮打开的四个窗口（素材/布局按 lua）
         miniMapWindow.Init(renderer);
@@ -20387,6 +20429,7 @@ int main(int argc,char* argv[])
                 pr = (int)(sr + 0.5);
                 pt = (int)(st + 0.5);
                 pb = (int)(sb + 0.5);
+                IOS_LOG("[safe] UIKit 原值 左=%.0f 右=%.0f 上=%.0f 下=%.0f (pt)\n", sl, sr, st, sb);
             }
             const int shortSide = (iw < ih ? iw : ih);
             // 竖着读到的安全区（左右为 0、顶边很大）不算数：本 App 只有横屏，
@@ -20396,14 +20439,28 @@ int main(int argc,char* argv[])
             {
                 if (shortSide <= 500) { pl = 44; pr = 44; }
             }
-            if (shortSide <= 500)
-            {
-                if (pb < 8) pb = 8;
-                // 顶边不内缩：PC 端信息栏就在 y=0，右上头像面板也画在 y=0，
-                //   左上信息栏一并下移会和右边错开（真机上看着"偏下"）。
-                pt = 0;
-            }
+            // 顶边不内缩：PC 端信息栏就在 y=0，右上头像面板也画在 y=0，
+            //   左上信息栏一并下移会和右边错开（真机上看着"偏下"）。
+            pt = 0;
+            // 底部也不内缩：用户要求底部控件（底栏/按钮行/聊天输入框）的 y 坐标
+            //   和 PC 完全一致 —— PC 里它们就是贴着屏幕底的。白色 home indicator
+            //   已经用 prefersHomeIndicatorAutoHidden 隐藏，不用再给它让位。
+            pb = 0;
             ui::SetSafeInsets(pl, pr, pt, pb);
+
+            // 移动端标记（决定系统窗里「边距调节」按钮显不显示）
+            ui::SetMobileUI(true);
+
+            // 上次「边距调节」存下来的手工微调（叠加在安全区之上；默认 0）
+            {
+                int adjL = 0, adjR = 0;
+                IniConfig::ReadInt("gdxy2.ini", "MobileUI", "LeftAdj",  &adjL);
+                IniConfig::ReadInt("gdxy2.ini", "MobileUI", "RightAdj", &adjR);
+                ui::SetSideAdjust(adjL, adjR);
+                IOS_LOG("[safe] 手工微调 左=%+d 右=%+d → 实际内缩 左=%d 右=%d\n",
+                        adjL, adjR, ui::SafeLeft(), ui::SafeRight());
+            }
+
             IOS_LOG("[safe] 内缩 左=%d 右=%d 上=%d 下=%d (窗口 %dx%d)\n", pl, pr, pt, pb, iw, ih);
         }
 
