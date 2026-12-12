@@ -85,7 +85,10 @@ static void SplashBuild(NSString* text)
 // 显示 / 更新文字。重复调用只改文字，不会重复建窗口。
 void gdxy2_ios_splash_show(const char* textUtf8)
 {
-    NSString* t = textUtf8 ? [NSString stringWithUTF8String:textUtf8] : @"正在启动…";
+    // 注意：这个工程没开 ARC，block 捕获 ObjC 对象不会 retain，
+    //   而字符串是在调用线程（SDL 的 main 线程）上造的、block 在主队列执行，
+    //   所以这里必须用 alloc/init 拿一个 +1 的强引用，别用 autorelease 的便捷构造。
+    NSString* t = textUtf8 ? [[NSString alloc] initWithUTF8String:textUtf8] : nil;
     if (!t) t = @"正在启动…";
 
     dispatch_async(dispatch_get_main_queue(), ^{
