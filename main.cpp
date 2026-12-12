@@ -21,8 +21,11 @@ extern "C" int  gdxy2_ios_keep_view_fullscreen(void);
 extern "C" int  gdxy2_ios_hide_home_indicator(void);
 // 读取真实安全区（刘海/圆角），返回 1 表示拿到有效值。
 extern "C" int  gdxy2_ios_safe_area(double* l, double* r, double* t, double* b);
+// 启动/载入进度条（实现在 main 附近）：RunGame 里载入地图时分阶段推进
+static void IosBootProgress(struct SDL_Renderer* renderer, int pct, const char* text);
 #else
 #define IOS_LOG(...) do {} while (0)
+#define IosBootProgress(...) do {} while (0)
 #endif
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -1168,6 +1171,8 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
         map = std::make_unique<GDMap>();
         EnsureStartMapFile();   // 延迟求值：全局初始化阶段 g_dataRoot 还没就绪
         Log("[MAP] 起始地图=%s\n", g_startMapFile.c_str());
+        // 真机上"进入地图前"的黑屏主要就是这一步：读地图 + 遮罩 + 装饰层贴图
+        IosBootProgress(renderer, 58, "正在载入地图…");
         map->init(g_startMapFile.c_str(),renderer);
         Log("masks=%zu\n", map->masks.size());
         if (map->blockNum == 0) {
@@ -1176,14 +1181,17 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
             TTF_Quit();                        // 窗口/渲染器/SDL 交给 main 收尾
             return;
         }
+        IosBootProgress(renderer, 74, "正在载入地图特效…");
         MapDotTransition dotTransition;//特效
         // 地图特效层（lua game/Canvas.lua：ctor 里 mapanim = MapAnim.new(canvas, mapid)）
         MapAnim::Layer mapAnims;
         mapAnims.Load(renderer, MapIdFromPath(g_startMapFile));
+        IosBootProgress(renderer, 83, "正在载入装饰层…");
         // 新格式地图装饰层（鱼/蝴蝶/水波/瀑布/花草；表在 assets\scene_ani_export\scene_ani.bin，
         // 图集直接从 assets\resource.npk 取，不解包）
         SceneAni::Layer sceneAnims;
         sceneAnims.Load(renderer, MapIdFromPath(g_startMapFile));
+        IosBootProgress(renderer, 90, "正在准备界面…");
         SDL_Texture* oldMapTexture = nullptr;
         UIManager uiManager;
         // 安卓：物理分辨率由 canvas 等比放大，引擎看到的输出恒为 800x600，布局/判定一律按它算
@@ -13975,6 +13983,28 @@ std::function<void()> openDivineFn;
                         EndWorldTarget();
                         continue;
                     }
+#if defined(GDXY2_IOS)
+                    // 手机上没有右键：选目标态（Alt+G 给予 / Alt+X 交易 / Alt+T 组队）
+                    //   用"地图上双击"取消 —— 两下都落在同一小片区域、间隔 400ms 内
+                    if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT)
+                    {
+                        static Uint32 lastTap = 0;
+                        static int lastX = -9999, lastY = -9999;
+                        const Uint32 now = SDL_GetTicks();
+                        const int ax = e.button.x > lastX ? e.button.x - lastX : lastX - e.button.x;
+                        const int ay = e.button.y > lastY ? e.button.y - lastY : lastY - e.button.y;
+                        if (lastTap != 0 && ax < 40 && ay < 40 && now - lastTap < 400)
+                        {
+                            lastTap = 0;
+                            Log("[TARGET] iOS 双击地图 → 取消选目标态\n");
+                            EndWorldTarget();
+                            continue;
+                        }
+                        lastTap = now;
+                        lastX = e.button.x;
+                        lastY = e.button.y;
+                    }
+#endif
                 }
                 const bool targetUIHidden = (targetMode != WorldTargetMode::None);
                 // 鼠标落点是否在已打开的窗口层上。窗口层画在 NPC 对话窗/聊天面板之上；
@@ -14445,6 +14475,38 @@ std::function<void()> openDivineFn;
                 if (!uiConsumed && e.type == SDL_MOUSEBUTTONDOWN)
                 {
                     if (inBattle) continue;   // ★ 战斗中鼠标不作用于地图
+#if defined(GDXY2_IOS)
+                    // 手机上没有右键：地图空白处双击 = 关闭"给予 / 交易 / 队伍"这几个常驻窗
+                    //   （底部三个按钮 Alt+G / Alt+X / Alt+T 打开它们后，原来只能右键关）
+                    if (e.button.button == SDL_BUTTON_LEFT)
+                    {
+                        static Uint32 lastMapTap = 0;
+                        static int lastMapX = -9999, lastMapY = -9999;
+                        const Uint32 now2 = SDL_GetTicks();
+                        const int ax = e.button.x > lastMapX ? e.button.x - lastMapX : lastMapX - e.button.x;
+                        const int ay = e.button.y > lastMapY ? e.button.y - lastMapY : lastMapY - e.button.y;
+                        if (lastMapTap != 0 && ax < 40 && ay < 40 && now2 - lastMapTap < 400)
+                        {
+                            lastMapTap = 0;
+                            bool closedAny = false;
+                            if (giveWindow.IsOpen())  { giveWindow.Close();  closedAny = true; }
+                            if (tradeWindow.IsOpen()) { tradeWindow.Close(); closedAny = true; }
+                            if (teamWindow.IsOpen())  { teamWindow.Close();  closedAny = true; }
+                            if (closedAny)
+                            {
+                                ChatBox::Get().AddInfo("#Y（双击地图）已关闭窗口");
+                                Log("[TAP] iOS 双击地图 → 关闭 给予/交易/队伍 窗口\n");
+                                continue;
+                            }
+                        }
+                        else
+                        {
+                            lastMapTap = now2;
+                            lastMapX = e.button.x;
+                            lastMapY = e.button.y;
+                        }
+                    }
+#endif
                     // 自检：GDXY2_UITEST=1 时把"地图真的收到点击"打出来，
                     //   用来验证「点伙伴窗口会不会穿透到地面/角色去走路」
                     if (getenv("GDXY2_UITEST"))
@@ -20097,8 +20159,6 @@ static void IosBootProgress(SDL_Renderer* renderer, int pct, const char* text)
 
     SDL_RenderPresent(renderer);
 }
-#else
-#define IosBootProgress(...) do {} while (0)
 #endif
 
 int main(int argc,char* argv[])
@@ -20325,7 +20385,7 @@ int main(int argc,char* argv[])
         gdxy2_ios_hide_home_indicator();
         // 记下启动时视图框的基线（之后只还原"偏离基线"的情况，不再每帧硬掰）
         gdxy2_ios_keep_view_fullscreen();
-        IosBootProgress(renderer, 8, "正在初始化…");
+        IosBootProgress(renderer, 6, "正在初始化…");
     }
     // 数据表自检：这些表都是全局对象、在 main() 之前就构造了，那时 cwd 还没切到可写目录，
     //   读不到就会被缓存成空表（地图名空白 / 没地图音乐 / 固定 NPC 全丢 / 装备栏 0 部位）。
@@ -20377,11 +20437,11 @@ int main(int argc,char* argv[])
         SDL_Quit();
         return 0;
     }
-    IosBootProgress(renderer, 20, "正在初始化音频…");
+    IosBootProgress(renderer, 12, "正在初始化音频…");
     if (!EnsureAudioInit())
         Log("[AUDIO] 初始化失败，登录页音效不可用\n");
 
-    IosBootProgress(renderer, 35, "正在打开存档…");
+    IosBootProgress(renderer, 20, "正在打开存档…");
     if (!InitGameDatabase())
     {
         Log("[DB] 初始化失败: %s\n",GetDatabaseError().c_str());
@@ -20394,7 +20454,7 @@ int main(int argc,char* argv[])
 
     Log("[DB] 数据库初始化成功\n");
     IOS_LOG("[db] 初始化成功（存档目录 data/ 已就绪）\n");
-    IosBootProgress(renderer, 55, "正在初始化世界…");
+    IosBootProgress(renderer, 28, "正在初始化世界…");
     g_netAttached = PlayerWorld::Attach();
     Log("[NET] 世界同步 %s（槽位=%d）\n", g_netAttached ? "已加入" : "加入失败（仅单机）",
         PlayerWorld::SlotCount());
@@ -20412,7 +20472,7 @@ int main(int argc,char* argv[])
         else            Log("[MAP] 存档地图 %lld 在 lua 资源里不存在，回退默认图 %s\n", m, g_startMapFile.c_str());
     };
     std::vector<RoleBrief> roles0;
-    IosBootProgress(renderer, 65, "正在读取角色…");
+    IosBootProgress(renderer, 36, "正在读取角色…");
     if (ListRoles(roles0, 6) && !roles0.empty() && LoadRole(roles0[0].id, role))
     {
         ApplyRoleSpawn(role);
@@ -20505,10 +20565,10 @@ int main(int argc,char* argv[])
         // 首轮：载入登录界面贴图是最费时的一步，先亮个进度条再干活
         {
             static bool firstLoginBuild = true;
-            if (firstLoginBuild) { firstLoginBuild = false; IosBootProgress(renderer, 80, "正在载入登录界面…"); }
+            if (firstLoginBuild) { firstLoginBuild = false; IosBootProgress(renderer, 44, "正在载入登录界面…"); }
         }
         LoginScene login(renderer);
-        IosBootProgress(renderer, 96, "正在载入登录界面…");
+        IosBootProgress(renderer, 50, "正在载入登录界面…");
         if (!loginPendingToast.empty())
         {
             login.ShowToast(loginPendingToast);
@@ -20623,7 +20683,7 @@ int main(int argc,char* argv[])
             printf("[LOGIN] 没有选中角色（id=%lld），用默认出生点/默认地图\n", loginRoleId);
         }
         IOS_LOG("[scene] 进入游戏场景 roleId=%lld\n", (long long)loginRoleId);
-        IosBootProgress(renderer, 99, "正在进入游戏…");
+        IosBootProgress(renderer, 54, "正在进入游戏…");
         RunGame(window, renderer, loginRoleId);
     }
     {
