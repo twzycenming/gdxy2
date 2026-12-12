@@ -37,6 +37,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define IOS_PATH_MAX 2048
 
@@ -45,6 +46,23 @@ static FILE* g_bootlog = NULL;
 // ---------------------------------------------------------------- 启动日志
 // 落盘在 Documents/gdxy2_boot.log：plist 里 UIFileSharingEnabled = true，
 // 手机「文件」App → 我的 iPhone → gdxy2 → 就能直接翻到，不需要 Mac / Xcode。
+static double g_proc_t0 = 0.0;
+
+static double gdxy2_mono_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0.0;
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
+}
+
+// 优先级 101 的构造器：比 C++ 全局对象（默认 65535）先跑，
+//   也就是在 34 张加密表构造之前，用来量「main 之前到底花了多久」。
+__attribute__((constructor(101)))
+static void gdxy2_mark_process_start(void)
+{
+    g_proc_t0 = gdxy2_mono_ms();
+}
+
 static void boot_log_open(void)
 {
     char p[IOS_PATH_MAX];
@@ -190,6 +208,9 @@ void gdxy2_ios_prepare(void)
 
     boot_log_open();
     gdxy2_ios_log("========= gdxy2 iOS boot =========\n");
+    if (g_proc_t0 > 0.0)
+        gdxy2_ios_log("[boot] main 之前（dyld + 34 张加密表静态构造）= %.0f ms\n",
+                      gdxy2_mono_ms() - g_proc_t0);
 
     // 游戏自己的日志（debug.txt）默认落在 cwd = Library/Application Support/...，
     // 手机上翻不到。这里改指到 Documents/gdxy2_debug.txt：文件 App → 我的 iPhone → gdxy2

@@ -21,11 +21,17 @@ extern "C" int  gdxy2_ios_keep_view_fullscreen(void);
 extern "C" int  gdxy2_ios_hide_home_indicator(void);
 // 读取真实安全区（刘海/圆角），返回 1 表示拿到有效值。
 extern "C" int  gdxy2_ios_safe_area(double* l, double* r, double* t, double* b);
+// 原生启动遮罩（platform/ios_splash.m）：一个 UIKit 窗口盖住 SDL 的黑窗口，
+//   文字可以随时更新，登录界面画出来之后再隐藏。
+extern "C" void gdxy2_ios_splash_show(const char* textUtf8);
+extern "C" void gdxy2_ios_splash_hide(void);
 // 启动/载入进度条（实现在 main 附近）：RunGame 里载入地图时分阶段推进
 static void IosBootProgress(struct SDL_Renderer* renderer, int pct, const char* text);
 #else
 #define IOS_LOG(...) do {} while (0)
 #define IosBootProgress(...) do {} while (0)
+#define gdxy2_ios_splash_show(...) do {} while (0)
+#define gdxy2_ios_splash_hide(...) do {} while (0)
 #endif
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -20055,13 +20061,8 @@ static void IosBootProgress(SDL_Renderer* renderer, int pct, const char* text)
     if (pct > 100) pct = 100;
 
     static Uint32 bootT0 = 0;
-    static Uint32 shownMs = 0;
     const Uint32 tNow = SDL_GetTicks();
     if (!bootT0) bootT0 = tNow;
-
-    // 有东西在动才不会让人以为卡死：每个阶段至少停 70ms（总量封顶 700ms，
-    //   iOS 本身很快时也不会把启动拖慢太多）
-    if (shownMs < 700) { SDL_Delay(70); shownMs += 70; }
 
     // 加载期间积压的触摸事件直接丢掉，别让事件队列堆住
     { SDL_Event ev; while (SDL_PollEvent(&ev)) { } }
@@ -20078,6 +20079,13 @@ static void IosBootProgress(SDL_Renderer* renderer, int pct, const char* text)
 
     IOS_LOG("[boot] %d%% +%u ms  %s\n", pct, (unsigned)(SDL_GetTicks() - bootT0),
             text ? text : "");
+
+    // 原生遮罩上的文字同步更新（它盖在 SDL 窗口之上，才是最外层可见的那层）
+    {
+        char splash[160];
+        snprintf(splash, sizeof(splash), "%s %d%%", text ? text : "正在启动…", pct);
+        gdxy2_ios_splash_show(splash);
+    }
 
     SDL_SetRenderDrawColor(renderer, 12, 10, 8, 255);
     SDL_RenderClear(renderer);
@@ -20153,6 +20161,9 @@ int main(int argc,char* argv[])
 {
 #if defined(GDXY2_IOS)
     gdxy2_ios_prepare();
+    // 第一件事：把原生启动遮罩挂上去（34 张加密表是 main 之前的全局构造，
+    //   那一段只有系统启动图撑着，系统撤图之后、SDL 出第一帧之前是纯黑）。
+    gdxy2_ios_splash_show("正在加载数据表…");
     // 计时基准：从这里到第一帧画出来之间的耗时都记进 [boot]，便于定位黑屏到底卡在哪
     IOS_LOG("[boot] main 开始 t=%u ms\n", (unsigned)SDL_GetTicks());
 #endif
@@ -20655,7 +20666,13 @@ int main(int argc,char* argv[])
             RevealLauncherWindowOnce(window);
             {   // iOS 诊断：登录页第一帧真的画出去了才算"没黑屏"
                 static int sFirst = 0;
-                if (sFirst < 2) { sFirst++; IOS_LOG("[frame] 登录页第 %d 帧已呈现\n", sFirst); }
+                if (sFirst < 2)
+                {
+                    sFirst++;
+                    IOS_LOG("[frame] 登录页第 %d 帧已呈现\n", sFirst);
+                    // 登录界面这一帧已经出来了 → 撤掉原生启动遮罩
+                    if (sFirst == 1) gdxy2_ios_splash_hide();
+                }
             }
         }
         loginResult = login.GetResult();

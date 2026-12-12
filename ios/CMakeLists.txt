@@ -146,7 +146,8 @@ set(GD_PLAT_SRC
     "${GD_ROOT}/platform/android_dk_stub.cpp"
     "${GD_ROOT}/platform/android_openh_stub.cpp"
     "${GD_ROOT}/platform/android_bcrypt.cpp"
-    "${GD_ROOT}/platform/ios_entry.c")
+    "${GD_ROOT}/platform/ios_entry.c"
+    "${GD_ROOT}/platform/ios_splash.m")
 
 add_executable(gdxy2 MACOSX_BUNDLE
     "${GD_ROOT}/main.cpp"
