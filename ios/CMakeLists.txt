@@ -160,8 +160,7 @@ add_executable(gdxy2 MACOSX_BUNDLE
 target_include_directories(gdxy2 PRIVATE
     "${GD_ROOT}/platform/android_include"
     "${GD_ROOT}/platform"
-    "${GD_ROOT}/include"
-    "${GD_ROOT}/src")
+    "${GD_ROOT}/include")
 file(GLOB GD_INC_SUBDIRS LIST_DIRECTORIES true "${GD_ROOT}/include/*")
 foreach(_d IN LISTS GD_INC_SUBDIRS)
     if(IS_DIRECTORY "${_d}")
@@ -250,7 +249,6 @@ set_target_properties(gdxy2 PROPERTIES
     XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "15.0"
     XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
     XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME ""
-    XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "com.GGELUA.game"
     XCODE_ATTRIBUTE_ENABLE_USER_SCRIPT_SANDBOXING "NO")
 
 # 图标：直接放 .app 根，靠 Info.plist 的 CFBundleIconFiles 找（不搞 Assets.xcassets，
@@ -259,6 +257,15 @@ file(GLOB GD_ICONS "${CMAKE_CURRENT_SOURCE_DIR}/AppIcon/*.png")
 if(GD_ICONS)
     set_source_files_properties(${GD_ICONS} PROPERTIES MACOSX_PACKAGE_LOCATION "")
     target_sources(gdxy2 PRIVATE ${GD_ICONS})
+endif()
+
+# 启动图：点开图标到 main() 跑起来之间（34 张加密表在 main 之前就构造了），
+#   进程还没有窗口，画不了任何东西，只能靠系统贴的这张启动图撑着，
+#   否则那一段就是纯黑（用户会以为卡死）。Info.plist 的 UILaunchScreen/UIImageName 指向它。
+file(GLOB GD_LAUNCH "${CMAKE_CURRENT_SOURCE_DIR}/LaunchImage*.png")
+if(GD_LAUNCH)
+    set_source_files_properties(${GD_LAUNCH} PROPERTIES MACOSX_PACKAGE_LOCATION "")
+    target_sources(gdxy2 PRIVATE ${GD_LAUNCH})
 endif()
 
 # 注意：assets（约 2GB）不在这里 add，走 build_ios.sh 里的 rsync，

@@ -85,12 +85,14 @@ void InfoBar::SetScreenSize(int w, int h)
     screenH_ = h;
 }
 
-// 移动端安全区偏移：iPhone 横屏左上角被刘海/圆角遮挡，整条信息栏往右下挪一点。
-//   PC 与安卓 ui::SafeLeft()/SafeTop() 恒为 0，坐标与原来完全一致。
+// 移动端安全区偏移：iPhone 横屏左上角被刘海/圆角遮挡，整条信息栏往右挪一点。
+//   纵向不动（offY_ 恒为 0）：PC 端这条信息栏就贴在 y=0，右上的人物头像面板也是 y=0，
+//   这里要是再往下让安全区，两边就错开一截，真机上看着像"左上偏低"。
+//   PC 与安卓 ui::SafeLeft() 恒为 0，横向坐标与原来完全一致。
 void InfoBar::ApplySafeOffset()
 {
     offX_ = ui::SafeLeft();
-    offY_ = ui::SafeTop();
+    offY_ = 0;
 }
 
 void InfoBar::SetWorld(int mapId, const std::string& mapName, int tileX, int luaTileY)

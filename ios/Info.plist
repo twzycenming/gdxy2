@@ -83,9 +83,16 @@
 
 	<!-- 启动屏：不能用 UILaunchStoryboardName（空值指向不存在的 storyboard，
 	     UIKit 启动时 NSInvalidArgumentException 直接闪退）。
-	     iOS 14+ 用 UILaunchScreen 空字典 = 纯色启动屏，不需要任何资源文件。 -->
+	     iOS 14+ 用 UILaunchScreen：UIImageName 指向 .app 根的 LaunchImage.png，
+	     系统在进程启动那一瞬间就把它贴上去，盖住"点图标 → main() 之间"的黑屏；
+	     真正的进度条只有等 SDL 建好窗口之后才能画。 -->
 	<key>UILaunchScreen</key>
-	<dict/>
+	<dict>
+		<key>UIImageName</key>
+		<string>LaunchImage</string>
+		<key>UIImageRespectsSafeAreaInsets</key>
+		<false/>
+	</dict>
 
 	<key>NSHighResolutionCapable</key>
 	<true/>

@@ -1171,9 +1171,10 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
         map = std::make_unique<GDMap>();
         EnsureStartMapFile();   // 延迟求值：全局初始化阶段 g_dataRoot 还没就绪
         Log("[MAP] 起始地图=%s\n", g_startMapFile.c_str());
-        // 真机上"进入地图前"的黑屏主要就是这一步：读地图 + 遮罩 + 装饰层贴图
-        IosBootProgress(renderer, 58, "正在载入地图…");
+        // 注意：登录界面出现之后不再画启动进度条（用户要求），这里只保留计时日志。
+        const Uint32 mapT0 = SDL_GetTicks();
         map->init(g_startMapFile.c_str(),renderer);
+        Log("[MAP] init 耗时 %u ms\n", (unsigned)(SDL_GetTicks() - mapT0));
         Log("masks=%zu\n", map->masks.size());
         if (map->blockNum == 0) {
             Log("[ERROR] 地图加载失败\n");
@@ -1181,17 +1182,18 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
             TTF_Quit();                        // 窗口/渲染器/SDL 交给 main 收尾
             return;
         }
-        IosBootProgress(renderer, 74, "正在载入地图特效…");
         MapDotTransition dotTransition;//特效
         // 地图特效层（lua game/Canvas.lua：ctor 里 mapanim = MapAnim.new(canvas, mapid)）
         MapAnim::Layer mapAnims;
+        const Uint32 animT0 = SDL_GetTicks();
         mapAnims.Load(renderer, MapIdFromPath(g_startMapFile));
-        IosBootProgress(renderer, 83, "正在载入装饰层…");
+        Log("[MAP] 特效层 耗时 %u ms\n", (unsigned)(SDL_GetTicks() - animT0));
         // 新格式地图装饰层（鱼/蝴蝶/水波/瀑布/花草；表在 assets\scene_ani_export\scene_ani.bin，
         // 图集直接从 assets\resource.npk 取，不解包）
         SceneAni::Layer sceneAnims;
+        const Uint32 decoT0 = SDL_GetTicks();
         sceneAnims.Load(renderer, MapIdFromPath(g_startMapFile));
-        IosBootProgress(renderer, 90, "正在准备界面…");
+        Log("[MAP] 装饰层 耗时 %u ms\n", (unsigned)(SDL_GetTicks() - decoT0));
         SDL_Texture* oldMapTexture = nullptr;
         UIManager uiManager;
         // 安卓：物理分辨率由 canvas 等比放大，引擎看到的输出恒为 800x600，布局/判定一律按它算
@@ -20358,6 +20360,9 @@ int main(int argc,char* argv[])
                 pb = (int)(sb + 0.5);
             }
             const int shortSide = (iw < ih ? iw : ih);
+            // 竖着读到的安全区（左右为 0、顶边很大）不算数：本 App 只有横屏，
+            //   横屏时刘海在左右、顶边就是 0。
+            if (pl <= 0 && pr <= 0 && st > sb) { st = 0; sb = 0; }
             if (pl <= 0 && pr <= 0)   // 兜底：短边 <= 500 认为是手机，左右各让 44
             {
                 if (shortSide <= 500) { pl = 44; pr = 44; }
@@ -20365,7 +20370,9 @@ int main(int argc,char* argv[])
             if (shortSide <= 500)
             {
                 if (pb < 8) pb = 8;
-                if (pt < 4) pt = 4;
+                // 顶边不内缩：PC 端信息栏就在 y=0，右上头像面板也画在 y=0，
+                //   左上信息栏一并下移会和右边错开（真机上看着"偏下"）。
+                pt = 0;
             }
             ui::SetSafeInsets(pl, pr, pt, pb);
             IOS_LOG("[safe] 内缩 左=%d 右=%d 上=%d 下=%d (窗口 %dx%d)\n", pl, pr, pt, pb, iw, ih);
@@ -20558,7 +20565,6 @@ int main(int argc,char* argv[])
             if (firstLoginBuild) { firstLoginBuild = false; IosBootProgress(renderer, 44, "正在载入登录界面…"); }
         }
         LoginScene login(renderer);
-        IosBootProgress(renderer, 50, "正在载入登录界面…");
         if (!loginPendingToast.empty())
         {
             login.ShowToast(loginPendingToast);
@@ -20673,7 +20679,6 @@ int main(int argc,char* argv[])
             printf("[LOGIN] 没有选中角色（id=%lld），用默认出生点/默认地图\n", loginRoleId);
         }
         IOS_LOG("[scene] 进入游戏场景 roleId=%lld\n", (long long)loginRoleId);
-        IosBootProgress(renderer, 54, "正在进入游戏…");
         RunGame(window, renderer, loginRoleId);
     }
     {
