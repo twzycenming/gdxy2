@@ -53,6 +53,9 @@ private:
     void DrawStaticIcons();
     void DrawText();
     void DrawSmallButtonLabel(const WasButton& btn, const std::string& text);
+    // 5 个入口按钮的坐标（必须含 offX_/offY_）：安全区一动就要重新摆一次，
+    //   否则文字/图标跟着挪了、按钮还留在原地 —— 真机上就是"看得见框、点不到"。
+    void LayoutButtons();
 
 private:
     SDL_Renderer* r_ = nullptr;

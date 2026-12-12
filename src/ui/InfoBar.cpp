@@ -59,12 +59,7 @@ bool InfoBar::Init(SDL_Renderer* renderer, int screenW, int screenH)
     partnerBtn_.Init(r_, ResDataPathGbk("gires4/经典红木/元件按钮/小按钮.tcp").c_str());
 
     ApplySafeOffset();   // 先算偏移，再设按钮坐标（命中判定用同一套坐标）
-
-    mapBtn_.SetBounds(108+offX_, 25+offY_, 11, 11);
-    worldBtn_.SetBounds(112+offX_, 13+offY_, 11, 11);
-    mallBtn_.SetBounds(140+offX_, 0+offY_, 32, 32);
-    assistBtn_.SetBounds(21+offX_, 41+offY_, 20, 17);
-    partnerBtn_.SetBounds(1+offX_, 41+offY_, 20, 17);
+    LayoutButtons();
 
     mapBtn_.OnClick = [this]() { if (OnOpenMiniMap) OnOpenMiniMap(); };
     worldBtn_.OnClick = [this]() { if (OnOpenWorldMap) OnOpenWorldMap(); };
@@ -93,6 +88,18 @@ void InfoBar::ApplySafeOffset()
 {
     offX_ = ui::SafeLeft();
     offY_ = 0;
+    LayoutButtons();     // 5 个入口按钮跟着一起挪（否则只有文字/图标动、按钮不动）
+}
+
+// 5 个入口按钮：坐标全部以 offX_/offY_ 为基准（和 DrawText/DrawStaticIcons 同一口径），
+//   安全区一变（启动时、移动端「边距调节」拖滑块时）就要重新摆一遍。
+void InfoBar::LayoutButtons()
+{
+    mapBtn_.SetBounds(108+offX_, 25+offY_, 11, 11);      // 当前地图（小地图）
+    worldBtn_.SetBounds(112+offX_, 13+offY_, 11, 11);    // 世界地图（大地图）
+    mallBtn_.SetBounds(140+offX_, 0+offY_, 32, 32);      // 游戏商城
+    assistBtn_.SetBounds(21+offX_, 41+offY_, 20, 17);    // 召唤账号其他角色（助手）
+    partnerBtn_.SetBounds(1+offX_, 41+offY_, 20, 17);    // 邀请伙伴加入（伙伴）
 }
 
 void InfoBar::SetWorld(int mapId, const std::string& mapName, int tileX, int luaTileY)
