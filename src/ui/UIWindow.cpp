@@ -75,29 +75,38 @@ bool UIWindow::HandleFingerDrag(const SDL_Event& e, int screenW, int screenH)
         const int x = px(e.tfinger.x);
         const int y = py(e.tfinger.y);
 
-        // 热区：窗口顶部 30px（标题条）。用窗口自身矩形判断横向范围，
-        //   避免和窗口里的按钮/格子抢手指。
-        const int bandH = 30;
-        if (y < windowY || y > windowY + bandH)
-            return false;
-        if (!IsInWindow(x, windowY + bandH / 2))
+        // 手指落在窗口内任意位置都先"待命"，但不立刻拖：
+        //   手指只是点一下（位移 < 16px）→ 还是正常点击按钮/格子；
+        //   按住往后拖超过 16px 才开始挪窗（＝在窗口里随便哪块空白也能拖）。
+        if (!IsInWindow(x, y))
             return false;
 
         s_activeWindow = this;
 
-        fingerDragging_ = true;
+        fingerPending_ = true;
+        fingerDragging_ = false;
         fingerStartX_ = x;
         fingerStartY_ = y;
         dragOriginX = windowX;
         dragOriginY = windowY;
-        return true;
+        return false;      // 不吞：让窗口自己的按钮/格子照常收这次按下
     }
     case SDL_FINGERMOTION:
     {
-        if (!fingerDragging_)
-            return false;
         const int x = px(e.tfinger.x);
         const int y = py(e.tfinger.y);
+
+        if (!fingerDragging_)
+        {
+            if (!fingerPending_)
+                return false;
+            const int dx = x - fingerStartX_;
+            const int dy = y - fingerStartY_;
+            if (dx > -16 && dx < 16 && dy > -16 && dy < 16)
+                return false;          // 还在"点一下"的容差内，不算拖动
+            fingerDragging_ = true;    // 超过阈值：开始挪窗
+        }
+
         windowX = dragOriginX + (x - fingerStartX_);
         windowY = dragOriginY + (y - fingerStartY_);
         OnMove();
@@ -105,10 +114,9 @@ bool UIWindow::HandleFingerDrag(const SDL_Event& e, int screenW, int screenH)
     }
     case SDL_FINGERUP:
     {
-        if (!fingerDragging_)
-            return false;
+        fingerPending_ = false;
         fingerDragging_ = false;
-        return true;
+        return false;      // 抬起不吞，交给正常点击收尾
     }
     default:
         break;

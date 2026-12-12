@@ -10,9 +10,10 @@ public:
 
     virtual bool HandleEvent(const SDL_Event& e);
 
-    // iOS：手指拖窗口。按住窗口顶部那条（标题条，默认 30px 高）拖动即可挪窗。
-    //   手机上屏幕矮，很多窗口底部按钮在屏幕外，把窗口往上拖就能露出来。
-    //   返回 true 表示这次触摸被拖动吃掉。
+    // iOS：手指拖窗口。在窗口内任意位置按下、按住拖动超过约 16px 就开始挪窗
+    //   （等于"空白处也能拖"，不再只有顶部标题条能拖）；只点一下不动的话，
+    //   仍然照常触发按钮/格子点击。手机上屏幕矮，窗口底部按钮在屏幕外时，
+    //   把窗口往上拖就能露出来。返回 true 表示这次触摸被拖动吃掉。
     bool HandleFingerDrag(const SDL_Event& e, int screenW, int screenH);
 
     virtual void Update() {}
@@ -63,6 +64,7 @@ protected:
     int dragOriginY;
 
     // 手指拖窗（iOS）
+    bool fingerPending_ = false;   // 手指已按下、但还没超过拖动阈值（仍算"点一下"）
     bool fingerDragging_ = false;
     int  fingerStartX_ = 0;
     int  fingerStartY_ = 0;
