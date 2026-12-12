@@ -13,9 +13,12 @@
 #if defined(GDXY2_IOS)
 extern "C" void gdxy2_ios_log(const char* fmt, ...);
 #define IOS_LOG(...) gdxy2_ios_log(__VA_ARGS__)
-// 兜底把 UIWindow/rootViewController.view 掰回全屏 bounds：
-//   输入法弹出时 UIKit 会把 view 往上顶（画面被压缩、UI 位移），这个函数负责拉回来。
+// 兜底把 UIWindow/rootViewController.view 掰回启动时的基线框：
+//   输入法弹出时 UIKit 会把 view 压小/上移（画面被顶起来），这个函数负责拉回来；
+//   启动状态本身一根手指都不碰（第 9 版每帧按 bounds 重设导致整屏上移，已改掉）。
 extern "C" int  gdxy2_ios_keep_view_fullscreen(void);
+// 隐藏底部 home indicator 白色小横条
+extern "C" int  gdxy2_ios_hide_home_indicator(void);
 // 读取真实安全区（刘海/圆角），返回 1 表示拿到有效值。
 extern "C" int  gdxy2_ios_safe_area(double* l, double* r, double* t, double* b);
 #else
@@ -19109,10 +19112,9 @@ std::function<void()> openDivineFn;
             npcDialog.Update(dt);
 
 #if defined(GDXY2_IOS)
-            // ---- iOS：每帧把视图框钉回窗口 bounds ----
-            //   软键盘弹出时 UIKit 想把视图压小/上移（这就是"画面被顶起来"），这里每帧掰回去：
-            //   尺寸已经一致时内部直接 return，不会有多余的 setFrame，所以不会闪；
-            //   键盘动画期间 UIKit 每帧改、我们每帧掰回，视觉上画面一动不动。
+            // ---- iOS：只在视图框偏离启动基线时才还原 ----
+            //   软键盘弹出时 UIKit 会压小/上移视图（"画面被顶起来"），这里还原；
+            //   和基线一致时内部直接 return，不会每帧 setFrame，也不会把整屏顶上去。
             gdxy2_ios_keep_view_fullscreen();
 #endif
 
@@ -20228,6 +20230,11 @@ int main(int argc,char* argv[])
             ui::SetSafeInsets(pl, pr, pt, pb);
             IOS_LOG("[safe] 内缩 左=%d 右=%d 上=%d 下=%d (窗口 %dx%d)\n", pl, pr, pt, pb, iw, ih);
         }
+
+        // 底部那条白色 home indicator 横条：全屏游戏一般都会隐藏掉
+        gdxy2_ios_hide_home_indicator();
+        // 记下启动时视图框的基线（之后只还原"偏离基线"的情况，不再每帧硬掰）
+        gdxy2_ios_keep_view_fullscreen();
     }
     // 数据表自检：这些表都是全局对象、在 main() 之前就构造了，那时 cwd 还没切到可写目录，
     //   读不到就会被缓存成空表（地图名空白 / 没地图音乐 / 固定 NPC 全丢 / 装备栏 0 部位）。

@@ -351,11 +351,15 @@ void gdxy2_ios_prepare(void)
 }
 
 // ---------------------------------------------------------------- 视图尺寸自愈
-//  iOS 弹出软键盘时，UIKit 会把根视图压小并让 SDL 发一次 RESIZED。SDL 跟着改
-//  窗口/drawable 尺寸，而游戏这边固定用启动时的 SCREEN_W/H 布局（19.5:9 的横屏），
-//  于是整幅画面被"顶"到上半屏、下半截被键盘盖住 —— 用户看到的就是"输入法把游戏画面顶起来"。
-//  这里不改 SDL，也不管键盘，只把视图框强行掰回窗口 bounds：键盘就只是浮在画面之上，
-//  不再参与布局，游戏画面保持原样。
+//  iOS 弹出软键盘时，UIKit 会把根视图压小/上移并让 SDL 发一次 RESIZED。
+//  老做法（第 8 版）用 SDL_SetWindowSize 把窗口尺寸改回去，结果 SDL 内部窗口
+//  和真实视图尺寸对不上（393 vs 368），坐标空间错位 → 右下角按钮、登录页输入框
+//  "看得见点不到"。
+//  第 9 版改成每帧把视图框掰到 window.bounds，又踩了一个坑：启动时 UIKit/SDL
+//  给的视图框本来就是"对的"，我们每帧重新设 frame 反而把整幅画面上移了一截
+//  （顶栏被遮掉一块）。
+//  现在：**启动时把当时的视图框记成基线**，之后只在偏离基线时才还原
+//  （键盘导致的压小/上移），启动状态一根手指都不碰。
 //  用 objc 运行时（C 接口）实现，本文件仍是 .c，不引入 Objective-C 语法。
 #if defined(__APPLE__)
 #include <objc/objc.h>
@@ -371,10 +375,21 @@ static id gdxy_uicall0(id obj, const char* sel)
     return ((id (*)(id, SEL))objc_msgSend)(obj, sel_registerName(sel));
 }
 
+static int gdxy_cgequal(gdxy_cgrect a, gdxy_cgrect b)
+{
+    return a.x > b.x - 1.0 && a.x < b.x + 1.0 &&
+           a.y > b.y - 1.0 && a.y < b.y + 1.0 &&
+           a.w > b.w - 1.0 && a.w < b.w + 1.0 &&
+           a.h > b.h - 1.0 && a.h < b.h + 1.0;
+}
+
 // 返回 1 表示做了修正
 int gdxy2_ios_keep_view_fullscreen(void)
 {
     static int logs = 0;
+    static gdxy_cgrect baseline;
+    static int hasBaseline = 0;
+
     id app = gdxy_uicall0((id)objc_getClass("UIApplication"), "sharedApplication");
     if (!app) return 0;
     id win = gdxy_uicall0(app, "keyWindow");
@@ -392,18 +407,78 @@ int gdxy2_ios_keep_view_fullscreen(void)
     if (!v) return 0;
     gdxy_cgrect f = ((gdxy_cgrect (*)(id, SEL))objc_msgSend)(v, sel_registerName("frame"));
 
-    double dx = f.x - b.x, dy = f.y - b.y, dw = f.w - b.w, dh = f.h - b.h;
-    if (dx > -1.0 && dx < 1.0 && dy > -1.0 && dy < 1.0 &&
-        dw > -1.0 && dw < 1.0 && dh > -1.0 && dh < 1.0)
-        return 0;                                   // 已经和窗口一致，不动
+    // 第一次调用 = 启动时的正常状态，原样记成基线，绝不动它
+    if (!hasBaseline)
+    {
+        baseline = f;
+        hasBaseline = 1;
+        if (logs < 12)
+        {
+            gdxy2_ios_log("[view] 基线 视图 %.0fx%.0f@%.0f,%.0f（窗口 %.0fx%.0f@%.0f,%.0f）\n",
+                          f.w, f.h, f.x, f.y, b.w, b.h, b.x, b.y);
+            ++logs;
+        }
+        return 0;
+    }
+
+    if (gdxy_cgequal(f, baseline))
+        return 0;                       // 和基线一致：什么都不做（键盘没影响、也没人来改视图）
 
     if (logs < 12)
     {
-        gdxy2_ios_log("[view] 视图 %.0fx%.0f@%.0f,%.0f 与窗口 %.0fx%.0f@%.0f,%.0f 不符，按窗口尺寸复原\n",
-                      f.w, f.h, f.x, f.y, b.w, b.h, b.x, b.y);
+        gdxy2_ios_log("[view] 视图变成 %.0fx%.0f@%.0f,%.0f，还原成基线 %.0fx%.0f@%.0f,%.0f\n",
+                      f.w, f.h, f.x, f.y, baseline.w, baseline.h, baseline.x, baseline.y);
         ++logs;
     }
-    ((void (*)(id, SEL, gdxy_cgrect))objc_msgSend)(v, sel_registerName("setFrame:"), b);
+    ((void (*)(id, SEL, gdxy_cgrect))objc_msgSend)(v, sel_registerName("setFrame:"), baseline);
+    return 1;
+}
+
+// ---------------------------------------------------------------- 隐藏底部小横条
+//  iPhone 全面屏底部那条白色横条（home indicator）由系统画在视图之上。
+//  全屏游戏一般都会关掉它：给根视图控制器动态挂上
+//  `prefersHomeIndicatorAutoHidden → YES`，再 setNeedsUpdateOfHomeIndicatorAutoHidden()。
+//  运行期用 objc 运行时造一个子类（不改 SDL 源码、不写 Objective-C）。
+static unsigned char gdxy_home_indicator_hidden(id self, SEL _cmd)
+{
+    (void)self; (void)_cmd;
+    return 1;
+}
+
+int gdxy2_ios_hide_home_indicator(void)
+{
+    static int done = 0;
+    id app = gdxy_uicall0((id)objc_getClass("UIApplication"), "sharedApplication");
+    if (!app) return 0;
+    id win = gdxy_uicall0(app, "keyWindow");
+    if (!win)
+    {
+        id arr = gdxy_uicall0(app, "windows");
+        if (arr)
+            win = ((id (*)(id, SEL, unsigned long))objc_msgSend)(arr, sel_registerName("objectAtIndex:"), 0);
+    }
+    if (!win) return 0;
+    id vc = gdxy_uicall0(win, "rootViewController");
+    if (!vc) return 0;
+
+    Class cur = object_getClass(vc);
+    const char* curName = class_getName(cur);
+    if (strcmp(curName, "GDXYHiddenIndicatorVC") != 0)
+    {
+        Class sub = objc_allocateClassPair(cur, "GDXYHiddenIndicatorVC", 0);
+        if (!sub)
+            return 0;   // 已经注册过（另一个实例先注册了）→ 交给下面的 setNeedsUpdate
+        class_addMethod(sub, sel_registerName("prefersHomeIndicatorAutoHidden"),
+                        (IMP)gdxy_home_indicator_hidden, "B@:");
+        objc_registerClassPair(sub);
+        object_setClass(vc, sub);
+        if (!done)
+        {
+            gdxy2_ios_log("[home] 已给根视图控制器挂上 prefersHomeIndicatorAutoHidden=YES\n");
+            done = 1;
+        }
+    }
+    ((void (*)(id, SEL))objc_msgSend)(vc, sel_registerName("setNeedsUpdateOfHomeIndicatorAutoHidden"));
     return 1;
 }
 
