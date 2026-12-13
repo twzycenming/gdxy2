@@ -456,50 +456,105 @@ int gdxy2_ios_keep_view_fullscreen(void)
 }
 
 // ---------------------------------------------------------------- 隐藏底部小横条
-//  iPhone 全面屏底部那条白色横条（home indicator）由系统画在视图之上。
-//  全屏游戏一般都会关掉它：给根视图控制器动态挂上
-//  `prefersHomeIndicatorAutoHidden → YES`，再 setNeedsUpdateOfHomeIndicatorAutoHidden()。
-//  运行期用 objc 运行时造一个子类（不改 SDL 源码、不写 Objective-C）。
+//  iPhone 全面屏底部那条白色横条（home indicator）由系统画在视图之上，全屏游戏
+//  一般都把它变成"自动隐藏"。UIKit 只给了一个开关：根视图控制器的
+//  `prefersHomeIndicatorAutoHidden` —— 返回 YES 后系统会在一小段无触摸时间后
+//  把它淡掉；手指再碰到底部才重新露出来。
+//
+//  2026-12 之前这里只做了一次：取 keyWindow.rootViewController 打补丁。
+//  加了启动遮罩窗口（UIWindowLevelAlert+1，见 ios_splash.m）之后就不灵了 ——
+//  调用那一刻 keyWindow 往往是启动遮罩那个窗口，补丁打在了它的 UIViewController
+//  上，遮罩一销毁就全白费，SDL 真正的窗口 VC 从来没被改过。
+//
+//  现在改成：
+//    1) 在所有窗口里挑"普通层级（level<=1）+ 没隐藏 + 有 rootViewController"的那个，
+//       启动遮罩是 Alert+1，天然被排除；
+//    2) 补丁挂在 VC 自己的类上（按原类名派生一个唯一子类），只加两个方法：
+//       prefersHomeIndicatorAutoHidden → YES
+//       preferredScreenEdgesDeferringSystemGestures → UIRectEdgeAll
+//       后者让"从底部往上滑"的第一下只把横条唤出来，不会直接把游戏切到桌面，
+//       避免点底部 UI 时误退；
+//    3) 幂等：随时可以重复调用，只在 VC 的类变了的时候才真的重新挂一遍，
+//       所以 main.cpp 可以在启动后一段时间内反复补打（SDL 换窗口也能跟上）。
 static unsigned char gdxy_home_indicator_hidden(id self, SEL _cmd)
 {
     (void)self; (void)_cmd;
     return 1;
 }
 
+static unsigned long gdxy_defer_screen_edges(id self, SEL _cmd)
+{
+    (void)self; (void)_cmd;
+    return 15;                 // UIRectEdgeAll = 上 1 | 左 2 | 下 4 | 右 8
+}
+
+// 挑出游戏自己的窗口：普通层级、可见、有根 VC
+static id gdxy_game_window(void)
+{
+    id app = gdxy_uicall0((id)objc_getClass("UIApplication"), "sharedApplication");
+    if (!app) return NULL;
+
+    id arr = gdxy_uicall0(app, "windows");
+    if (!arr) return gdxy_uicall0(app, "keyWindow");
+
+    const unsigned long n = ((unsigned long (*)(id, SEL))objc_msgSend)(arr, sel_registerName("count"));
+    id best = NULL;
+    for (unsigned long i = 0; i < n; ++i)
+    {
+        id w = ((id (*)(id, SEL, unsigned long))objc_msgSend)(arr, sel_registerName("objectAtIndex:"), i);
+        if (!w) continue;
+        const double level = ((double (*)(id, SEL))objc_msgSend)(w, sel_registerName("windowLevel"));
+        if (level > 1.0) continue;                                     // 启动遮罩/键盘窗口跳过
+        if (((unsigned char (*)(id, SEL))objc_msgSend)(w, sel_registerName("isHidden"))) continue;
+        if (!gdxy_uicall0(w, "rootViewController")) continue;
+        best = w;
+    }
+    return best ? best : gdxy_uicall0(app, "keyWindow");
+}
+
 int gdxy2_ios_hide_home_indicator(void)
 {
-    static int done = 0;
-    id app = gdxy_uicall0((id)objc_getClass("UIApplication"), "sharedApplication");
-    if (!app) return 0;
-    id win = gdxy_uicall0(app, "keyWindow");
-    if (!win)
-    {
-        id arr = gdxy_uicall0(app, "windows");
-        if (arr)
-            win = ((id (*)(id, SEL, unsigned long))objc_msgSend)(arr, sel_registerName("objectAtIndex:"), 0);
-    }
+    static Class s_src = Nil;      // 原始类
+    static Class s_sub = Nil;      // 我们派生出来的子类
+
+    id win = gdxy_game_window();
     if (!win) return 0;
     id vc = gdxy_uicall0(win, "rootViewController");
     if (!vc) return 0;
 
     Class cur = object_getClass(vc);
     const char* curName = class_getName(cur);
-    if (strcmp(curName, "GDXYHiddenIndicatorVC") != 0)
+
+    if (cur != s_sub && strncmp(curName, "GDXY", 4) != 0)   // 还没挂过（旧版补丁类名也是 GDXY 开头，直接跳过重建）
     {
-        Class sub = objc_allocateClassPair(cur, "GDXYHiddenIndicatorVC", 0);
+        char name[192];
+        snprintf(name, sizeof(name), "GDXYHomeHidden_%s", curName);
+        Class sub = (Class)objc_getClass(name);
         if (!sub)
-            return 0;   // 已经注册过（另一个实例先注册了）→ 交给下面的 setNeedsUpdate
-        class_addMethod(sub, sel_registerName("prefersHomeIndicatorAutoHidden"),
-                        (IMP)gdxy_home_indicator_hidden, "B@:");
-        objc_registerClassPair(sub);
-        object_setClass(vc, sub);
-        if (!done)
         {
-            gdxy2_ios_log("[home] 已给根视图控制器挂上 prefersHomeIndicatorAutoHidden=YES\n");
-            done = 1;
+            sub = objc_allocateClassPair(cur, name, 0);
+            if (!sub)
+            {
+                gdxy2_ios_log("[home] 派生 VC 子类失败（%s）\n", curName);
+                return 0;
+            }
+            class_addMethod(sub, sel_registerName("prefersHomeIndicatorAutoHidden"),
+                            (IMP)gdxy_home_indicator_hidden, "B@:");
+            class_addMethod(sub, sel_registerName("preferredScreenEdgesDeferringSystemGestures"),
+                            (IMP)gdxy_defer_screen_edges, "Q@:");
+            objc_registerClassPair(sub);
         }
+        object_setClass(vc, sub);
+        s_src = cur;
+        s_sub = sub;
+        gdxy2_ios_log("[home] 根 VC %s → 已挂 prefersHomeIndicatorAutoHidden=YES + 底部手势延迟\n", curName);
     }
+
     ((void (*)(id, SEL))objc_msgSend)(vc, sel_registerName("setNeedsUpdateOfHomeIndicatorAutoHidden"));
+
+    SEL selEdges = sel_registerName("setNeedsUpdateOfScreenEdgesDeferringSystemGestures");
+    if (((unsigned char (*)(id, SEL, SEL))objc_msgSend)(vc, sel_registerName("respondsToSelector:"), selEdges))
+        ((void (*)(id, SEL))objc_msgSend)(vc, selEdges);
     return 1;
 }
 

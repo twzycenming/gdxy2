@@ -12183,6 +12183,19 @@ std::function<void()> openDivineFn;
         //主循环
         while (running)
         {
+#if defined(GDXY2_IOS)
+            // 底部白色横条：启动时可能打到启动遮罩的 VC 上（那时 keyWindow 还不是游戏窗口），
+            //   这里每 3 秒补打一次 —— 函数是幂等的，只在根 VC 真的换了（旋转/重建）才重新挂
+            {
+                static Uint32 lastHomeFix = 0;
+                const Uint32 nowMs = SDL_GetTicks();
+                if (nowMs - lastHomeFix > 3000)
+                {
+                    lastHomeFix = nowMs;
+                    gdxy2_ios_hide_home_indicator();
+                }
+            }
+#endif
             // 自检：GDXY2_STORYBATTLE=1 在当前地图找剧情怪并直接进战斗
             if (std::getenv("GDXY2_STORYBATTLE") && !inBattle)
             {
@@ -20832,6 +20845,15 @@ int main(int argc,char* argv[])
             #if defined(GDXY2_IOS)
             // 分段计时：哪一段卡住就一眼看出来（只在超过 120ms 时打一行）
             const Uint32 segT0 = SDL_GetTicks();
+            // 底部白色横条：登录页阶段同样每 3 秒补打一次（幂等，见 ios_entry.c）
+            {
+                static Uint32 lastHomeFix2 = 0;
+                if (segT0 - lastHomeFix2 > 3000)
+                {
+                    lastHomeFix2 = segT0;
+                    gdxy2_ios_hide_home_indicator();
+                }
+            }
 #endif
             while(SDL_PollEvent(&e))
             {
