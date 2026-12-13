@@ -113,36 +113,48 @@ SDL_Point LuaSlot(int row, int col)   // col = 0..4
 
 void ComputeBattleLayoutMobile(int screenW, int screenH, BattleLayout& out)
 {
-    // 2026-12-13 真机反馈：393 高横屏下旧版"统一等比压"把顶排脚锚点压到
-    //   y≈59，精灵 1:1 不缩放、约 110 高，整个被顶出屏幕/被顶部 HUD 遮住。
-    //   改"可用带映射"：Y 压进 [顶部HUD+精灵高, 屏高-底栏]，X 同步压进
-    //   [左安全区, 屏宽-右安全区-指令面板]，左右各 15 个对象（含孩子排
-    //   t[5]/t[6]，共 30）完整可见；带有余量时原尺寸居中摆。
+    // 2026-12-13 真机反馈 + 梦幻/大话手游战斗截图核对：官方手游不是 PC lua 的
+    //   "固定 80px 大斜步"，而是把人物排/宠物排按屏幕可用高度上下摊开
+    //   （排距≈一个精灵高），排内小斜步、列宽均分。旧版线性压缩把两排 interleaved
+    //   挤进 178px 窄带（排距仅 ~35）→ 真机太密集。现按行分配：
+    //     人物排脚锚点贴带上缘、宠物排贴下缘，孩子排跟在人物排上方一点；
+    //     排内斜步 = 带高*6%，列在各自半屏内均分。
+    //   精灵仍 1:1（渲染链无缩放钩子），靠排距≥精灵高消除排间重叠。
     //   PC 走 ComputeBattleLayout 采样表，不受影响。
     const int kSpriteH   = 110;  // 站立精灵最大高度（Was::Render 1:1 无缩放）
     const int kTopHud    = 60;   // 战斗左上信息栏 / 右上头像面板高度
     const int kBottomBar = 45;   // 底栏 / 输入框预留
     const int kMenuW     = 100;  // 右侧指令面板 60 + lua 右边距 40
+    const int kCenterGap = 60;   // 中线两侧留空（倒计时/特效区）
+    const int kPetShift  = 30;   // 宠物排相对人物排向中线收（lua t2=t1+100x 的手游缩减）
 
     const int x0 = ui::SafeLeft();
     const int x1 = screenW - ui::SafeRight() - kMenuW;
     const int y0 = kTopHud + kSpriteH;
     const int y1 = screenH - kBottomBar;
+    const int cx = screenW / 2;
 
-    // lua 阵型（含孩子排）相对中心极值：x -335..370（跨度705），y -190..230（跨度420）
-    float kx = (x1 > x0) ? (float)(x1 - x0) / 705.0f : 1.0f;
-    float ky = (y1 > y0) ? (float)(y1 - y0) / 420.0f : 1.0f;
-    if (kx > 1.0f) kx = 1.0f;
-    if (ky > 1.0f) ky = 1.0f;
-    // 带有余量时阵型在带内居中，不贴边
-    const float ox = x0 + ((x1 - x0) - 705.0f * kx) * 0.5f + 335.0f * kx;
-    const float oy = y0 + ((y1 - y0) - 420.0f * ky) * 0.5f + 190.0f * ky;
-    out.scale = (kx < ky) ? kx : ky;
+    const float bandH = (float)((y1 > y0) ? (y1 - y0) : 1);
+    const float stepY = bandH * 0.06f;          // 排内小斜步（393 高≈11px）
+    const float childDy = bandH * 0.16f;        // 孩子排在人物排上方（≈28px）
+    out.scale = bandH / 420.0f;
 
+    // 行：0=敌人物 t1 / 1=敌宠 t2 / 2=我宠 t3 / 3=我人物 t4 / 4=我孩子 t5 / 5=敌孩子 t6
+    const float ex0 = (float)x0,        ex1 = (float)(cx - kCenterGap);
+    const float ax0 = (float)(cx + kCenterGap), ax1 = (float)x1;
     auto put = [&](SDL_Point& dst, int row, int col) {
-        const SDL_Point p = LuaSlot(row, col);
-        dst.x = (int)std::lround(ox + p.x * kx);
-        dst.y = (int)std::lround(oy + p.y * ky);
+        const float t = col / 4.0f;
+        float x = 0, y = 0;
+        switch (row) {
+        case 0: x = ex0 + (ex1 - ex0) * t;             y = y0 + (4 - col) * stepY; break;
+        case 1: x = ex0 + (ex1 - ex0) * t + kPetShift; y = y1 - (4 - col) * stepY; break;
+        case 2: x = ax0 + (ax1 - ax0) * t - kPetShift; y = y1 - (4 - col) * stepY; break;
+        case 3: x = ax0 + (ax1 - ax0) * t;             y = y0 + (4 - col) * stepY; break;
+        case 4: x = ax0 + (ax1 - ax0) * t;             y = y0 + (4 - col) * stepY - childDy; break;
+        default:x = ex0 + (ex1 - ex0) * t;             y = y0 + (4 - col) * stepY - childDy; break;
+        }
+        dst.x = (int)std::lround(x);
+        dst.y = (int)std::lround(y);
     };
 
     // 我方 1..10 = t[4] 的 3,2,4,1,5 → t[3] 同序（和 lua 的 r 数组一字不差）
