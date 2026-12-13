@@ -1,4 +1,5 @@
 #include "AudioTrack.h"
+#include "audio/GsmWav.h"      // GSM 6.10 软件解码（三端通用，不再依赖 Windows ACM）
 #if defined(_WIN32)
 #  include <windows.h>
 #  include <mmsystem.h>
@@ -10,6 +11,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+// 安卓侧 stderr 被 utils.cpp 重定向进 debug.txt.raw（全缓冲，看不出实时），
+// 音频解码这类要现场验证的日志直接再打一份到 logcat（tag 与 Log() 一致）。
+#if defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)
+#  include <android/log.h>
+#  define ATR_LOG(...) __android_log_print(ANDROID_LOG_INFO, "gdxy2log", __VA_ARGS__)
+#else
+#  define ATR_LOG(...) ((void)0)
+#endif
 
 // ---------------------------------------------------------------
 // mixer ״̬��chunk ͨ������ Mix_OpenAudio �Ѿ����豸
@@ -315,6 +325,7 @@ bool AudioTrack::LoadFromMemory(const uint8_t* data, size_t size)
     Uint32 srcLen  = 0;
     bool   borrowed = false;   // srcPcm 指向 data 内部时不能 SDL_FreeWAV
     bool   acmPcm   = false;
+    bool   gsmPcm   = false;   // 自己 malloc 的 GSM 解码结果
 
     // 先自己解一次 RIFF（PCM / IEEE float）：省掉 SDL_LoadWAV_RW 的整块拷贝，
     // 也避开它在大文件（2.5MB / 48k / 32f）上偶发的解析失败
@@ -322,6 +333,39 @@ bool AudioTrack::LoadFromMemory(const uint8_t* data, size_t size)
         borrowed = true;
         fprintf(stderr, "[AudioTrack] 直接解 RIFF: %d Hz, %d 声道, fmt=0x%04X, %u bytes\n",
                 src.freq, src.channels, (unsigned)src.format, (unsigned)srcLen);
+    } else if (gsmwav::IsGsmWav(data, size)) {
+        // ---- GSM 6.10（fmt tag 0x0031）----
+        //   老客户端的音效绝大多数是这个格式（2318/2369 个）。
+        //   以前 PC 走 Windows ACM（msgsm32.acm），安卓/iOS 没有 ACM 就只能放弃 ——
+        //   所以手机上"只有音乐、没有音效"。这里用编进程序的 GSM 06.10 解码器，
+        //   三端口径一致（与 ACM 逐样点一致），也不再依赖系统装没装 GSM 编码器。
+        static int s_rateOverride = -1;
+        if (s_rateOverride < 0) {
+            const char* e = getenv("GDXY2_GSM_RATE");     // 自检口子：A/B 调音高用
+            s_rateOverride = (e && *e) ? atoi(e) : 0;
+        }
+        gsmwav::Result gr;
+        if (!gsmwav::Decode(data, size, &gr, s_rateOverride) || gr.pcm.empty()) {
+            fprintf(stderr, "[AudioTrack] GSM 6.10 解码失败（%zu 字节）\n", size);
+            ATR_LOG("[AudioTrack] GSM 6.10 解码失败（%zu 字节）", size);
+            return false;
+        }
+        src.freq     = gr.rate;
+        src.format   = AUDIO_S16LSB;
+        src.channels = (Uint8)gr.channels;
+        src.silence  = 0;
+        src.samples  = 0;
+        srcLen = (Uint32)gr.pcm.size();
+        srcPcm = (Uint8*)malloc(srcLen);
+        if (!srcPcm) return false;
+        memcpy(srcPcm, gr.pcm.data(), srcLen);
+        gsmPcm = true;
+        fprintf(stderr, "[AudioTrack] GSM 6.10 解码: %d 帧 -> %d Hz, %u bytes (%.2f 秒)\n",
+                gr.frames, gr.rate, (unsigned)srcLen,
+                (double)srcLen / (double)(gr.rate * gr.channels * 2));
+        ATR_LOG("[AudioTrack] GSM 6.10 解码: %d 帧 -> %d Hz, %u bytes (%.2f 秒)",
+                gr.frames, gr.rate, (unsigned)srcLen,
+                (double)srcLen / (double)(gr.rate * gr.channels * 2));
     } else {
         SDL_RWops* rw = SDL_RWFromConstMem(data, (int)size);
         if (!rw) {
@@ -358,7 +402,7 @@ bool AudioTrack::LoadFromMemory(const uint8_t* data, size_t size)
     } else {
         rawLen = ConvertToMixerFormat(src, srcPcm, srcLen, mixFreq, mixChans, &raw);
     }
-    if (acmPcm) free(srcPcm); else if (!borrowed) SDL_FreeWAV(srcPcm);
+    if (acmPcm || gsmPcm) free(srcPcm); else if (!borrowed) SDL_FreeWAV(srcPcm);
 
     if (!raw || rawLen == 0) {
         fprintf(stderr, "[AudioTrack] PCM 转换失败\n");
@@ -381,6 +425,9 @@ bool AudioTrack::LoadFromMemory(const uint8_t* data, size_t size)
     Mix_VolumeChunk(m_chunk, m_volume * MIX_MAX_VOLUME / 100);
 
     fprintf(stderr, "[AudioTrack] 加载成功: 源 %zu bytes -> mixer %u bytes (%.2f 秒)\n",
+            size, (unsigned)rawLen,
+            (double)rawLen / (double)(mixFreq * mixChans * 2));
+    ATR_LOG("[AudioTrack] 加载成功: 源 %zu bytes -> mixer %u bytes (%.2f 秒)",
             size, (unsigned)rawLen,
             (double)rawLen / (double)(mixFreq * mixChans * 2));
     return true;

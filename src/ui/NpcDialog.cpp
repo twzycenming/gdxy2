@@ -250,12 +250,14 @@ void NpcDialog::Resize(int screenW, int screenH)
 }
 
 // 头像区高度：lua 原典是 350（窗口 534x768 那一套，PC 上 800x600 也够用）。
-//   iOS 真机横屏只有 ~390 像素高，350 + 144 的窗体根本放不下 —— 正文和选项会被切在屏幕外，
-//   看起来就是"对话框靠下、看不见内容"。所以短屏时把头像区压到 150（整窗约 294，完整可见），
-//   宽屏/PC 一律维持 350。只有 iOS 走这条分支，安卓仍是 800x600 固定画布的原样布局。
+//   移动端真机横屏只有 ~390 画布高，350 + 144 的窗体根本放不下 —— 正文和选项会被切在屏幕外，
+//   看起来就是"对话框靠下、看不见内容、选项点不到"。所以短屏时把头像区压到 150
+//   （整窗约 294，完整可见），宽屏/PC 一律维持 350。
+//   2026-12-13：这条原来只给 iOS，安卓画布也是 872x393（同一量级），一并走这里 ——
+//   否则安卓上 494 高的窗体在 393 的屏里会被裁掉底部约 100px，正好把菜单选项切没。
 void NpcDialog::PickAvatarArea()
 {
-#if defined(GDXY2_IOS)
+#if defined(GDXY2_ANDROID) || defined(GDXY2_IOS)
     avatarArea_ = (screenH_ < 560) ? 150 : 350;
 #else
     avatarArea_ = 350;
@@ -449,8 +451,8 @@ void NpcDialog::Layout()
         rect_.y = alt > 0 ? alt : 0;
     }
 
-#if defined(GDXY2_IOS)
-    // iOS：短横屏上加 100 的底部留白会把窗口顶出屏幕，直接按实际窗高居中
+#if defined(GDXY2_ANDROID) || defined(GDXY2_IOS)
+    // 移动端：短横屏上加 100 的底部留白会把窗口顶出屏幕，直接按实际窗高居中
     rect_.y = (screenH_ - rect_.h) / 2;
 #endif
 
@@ -625,7 +627,7 @@ void NpcDialog::Render()
     {
         SDL_Rect clip = { rect_.x, rect_.y, 534, avatarArea_ };
         SDL_RenderSetClipRect(r_, &clip);
-#if defined(GDXY2_IOS)
+#if defined(GDXY2_ANDROID) || defined(GDXY2_IOS)
         // 移动端头像区被压到 150，原图（534x350 这种）若还按底边对齐就只剩半截身子、头被裁掉。
         // 这里等比缩小塞进头像区，水平居中，整张头像都能看见。
         int dw = avatarW_, dh = avatarH_;

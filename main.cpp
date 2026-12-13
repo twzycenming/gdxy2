@@ -68,6 +68,9 @@ static void IosBootProgress(struct SDL_Renderer* renderer, int pct, const char* 
 #include <SDL2/SDL_syswm.h>   // 取 Win32 HWND（多开外壳要 SetParent 进外壳窗口）
 #endif
 #include "platform/platform.h"  // 平台抽象层：原生窗口句柄/目录/文件（移动端返回 nullptr，整块逻辑跳过）
+#if defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)
+#include "platform/android_ui.h"   // 安卓：屏幕密度 / 刘海安全区 / 刘海铺满（JNI，见 platform/android_ui.cpp）
+#endif
 #include "core/FixedCanvas.h"   // 安卓：800x600 固定画布 + 等比放大居中（PC 不 Init，Composite 透传）
 #include "core/InputScale.h"    // 安卓：窗口/触摸坐标 → 800x600 画布坐标（PC 原样返回）
 #include "DkLauncher.h"       // 多开外壳接口（src/dk.cpp，原 src/dk.c）
@@ -1211,10 +1214,11 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
         Log("[MAP] 装饰层 耗时 %u ms\n", (unsigned)(SDL_GetTicks() - decoT0));
         SDL_Texture* oldMapTexture = nullptr;
         UIManager uiManager;
-        // 安卓：物理分辨率由 canvas 等比放大，引擎看到的输出恒为 800x600，布局/判定一律按它算
+        // 安卓：画布逻辑尺寸由「物理像素 / 屏幕密度」算出来（≈ dp，和 iOS 的 pt 等效），
+        //       物理分辨率由 canvas 等比铺满整屏，布局/判定一律按画布算
         // iOS：不建固定画布，直接取窗口原生分辨率（铺满整屏，地图不拉伸），和 PC 可缩放窗口同一条路
 #if defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)
-        int SCREEN_W = canvas::GAME_W, SCREEN_H = canvas::GAME_H;
+        int SCREEN_W = canvas::GameW(), SCREEN_H = canvas::GameH();
 #else
         int SCREEN_W, SCREEN_H;
         SDL_GetWindowSize(window, &SCREEN_W, &SCREEN_H);
@@ -10542,9 +10546,9 @@ std::function<void()> openDivineFn;
             }
             // lua 的负坐标 = 距屏幕右边/下边的边距：x = 宽-50，y = 高-150
             const int bh = battleAutoBtn.GetRect().h;
-#if defined(GDXY2_IOS)
+#if defined(GDXY2_IOS) || defined(GDXY2_ANDROID)
             // 移动端：右侧有刘海/圆角，按安全区左移；同时下移一格，避免和战斗指令按钮打架
-            //   （PC/安卓走下面原坐标，一点不变）
+            //   （PC 走下面原坐标，一点不变；安卓从"刘海安全区"那版起也按移动端排）
             battleAutoBtn.SetBounds(SCREEN_W - 50 - ui::SafeRight(), SCREEN_H - 150 + 56, 50, bh);
 #else
             battleAutoBtn.SetBounds(SCREEN_W - 50, SCREEN_H - 150, 50, bh);
@@ -14041,9 +14045,12 @@ std::function<void()> openDivineFn;
                         EndWorldTarget();
                         continue;
                     }
-#if defined(GDXY2_IOS)
-                    // 手机上没有右键：选目标态（Alt+G 给予 / Alt+X 交易 / Alt+T 组队）
-                    //   用"地图上双击"取消 —— 两下都落在同一小片区域、间隔 400ms 内
+#if defined(GDXY2_IOS) || defined(GDXY2_ANDROID)
+                    // 手机上没有右键（安卓 SDL 的触摸也只合成左键）：选目标态
+                    //   （Alt+G 给予 / Alt+X 交易 / Alt+T 组队，底部按钮点出来的那种）
+                    //   用"地图上双击"取消 —— 两下都落在同一小片区域、间隔 400ms 内。
+                    //   注意：这一下本身不吞，第一次点仍按正常"点目标"走；
+                    //   只有第二下判定成双击才取消（和 iOS 完全同一套判定）。
                     if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT)
                     {
                         static Uint32 lastTap = 0;
@@ -14054,7 +14061,7 @@ std::function<void()> openDivineFn;
                         if (lastTap != 0 && ax < 40 && ay < 40 && now - lastTap < 400)
                         {
                             lastTap = 0;
-                            Log("[TARGET] iOS 双击地图 → 取消选目标态\n");
+                            Log("[TARGET] 移动端双击地图 → 取消选目标态\n");
                             EndWorldTarget();
                             continue;
                         }
@@ -20394,6 +20401,16 @@ int main(int argc,char* argv[])
     SetConsoleOutputCP(CP_UTF8);   // 源码已是 UTF-8：控制台与日志统一按 UTF-8 输出，避免中文乱码
     SDL_SetHint(SDL_HINT_IME_SHOW_UI, "1");
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
+#if defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)
+    // ---- 只允许横屏 ----
+    //   SDL 在 Android_CreateWindow 里按这个 hint 调 Activity.setRequestedOrientation()：
+    //   "LandscapeLeft LandscapeRight" → SCREEN_ORIENTATION_SENSOR_LANDSCAPE（左右横屏都能转）。
+    //   不设的话，resizable 窗口会退成 FULL_USER（跟着手机方向锁/传感器走），
+    //   手机竖着拿时游戏就竖着跑 —— 这就是"安卓版不是横屏"的直接原因。
+    //   另有一道保险：GGEActivity override 了 setOrientationBis 强锁横屏
+    //   （build_android/shell_smali/.../GGEActivity.smali），manifest 也写了 sensorLandscape。
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+#endif
     SDL_Init(SDL_INIT_VIDEO);
     IOS_LOG("[boot] SDL_Init 完成 t=%u ms\n", (unsigned)SDL_GetTicks());
     srand((unsigned)(time(nullptr) ^ (long)SDL_GetTicks()));
@@ -20411,6 +20428,17 @@ int main(int argc,char* argv[])
         SDL_Quit();
         return 1;
     }
+
+#if defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)
+    // ---- 沉浸式全屏（铺满整屏，状态栏/导航栏都不占地方）----
+    //   走 SDL 自己的 Java 分支 SDLActivity.setWindowStyle(true)：
+    //     · setSystemUiVisibility(0x1706 = FULLSCREEN|HIDE_NAVIGATION|IMMERSIVE_STICKY|LAYOUT_*)
+    //     · Window.addFlags(FLAG_FULLSCREEN)
+    //     · mFullscreenModeActive=true → 系统栏被划出来时 2 秒后自动再藏
+    //   必须赶在建渲染器之前调用：进全屏会让 Surface 变大一点（导航栏那块），
+    //   渲染器还没建就不会出现"输出尺寸和窗口对不上"的一帧。
+    SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN);
+#endif
     #if defined(_WIN32)
     {
         SDL_SysWMinfo ai;
@@ -20514,14 +20542,98 @@ int main(int argc,char* argv[])
         if (!es.empty()) IOS_LOG("[TABLE] 构造阶段失败明细:\n%s", es.c_str());
     }
 #endif
-#if defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)   // 安卓：首启解压进度条 + 800x600 固定画布
-    //   iOS 不建固定画布：真机是 19.5:9 的长条屏，800x600 等比铺满会左右留大黑边（画面很窄），
-    //   非等比拉伸又会把地图/角色拉变形。iOS 直接按窗口原生分辨率渲染（= PC 可缩放窗口那条路），
-    //   UI 按 SCREEN_W/SCREEN_H 自适应布局，地图不拉伸。
+#if defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)   // 安卓：首启解压进度条 + 「按屏幕密度算的自适应画布」
+    //   以前这里是死写 800x600 的固定画布：4:3 铺进 20:9 全面屏，左右各留一条大黑边，
+    //   而且 UI 全按 800x600 排，刘海/圆角那块根本不考虑 —— 和 iOS 差一截。
+    //   现在改成和 iOS 等效的口径：画布逻辑尺寸 = 屏幕物理像素 / 屏幕密度（≈ dp，
+    //   6.7 寸 1080x2400@2.75 ≈ 873x393，iOS 是 852x393，同一量级），
+    //   横屏高度不足 393 时按 393 反推缩放（安卓全面屏 dp 只有 344~360，比 iPhone 矮），
+    //   由 canvas::Composite 铺满整屏（画布宽高比 = 屏幕宽高比，所以是等比放大不留黑边），
+    //   UI 照旧按 SCREEN_W/SCREEN_H 自适应，字号/按钮大小和 iOS 一致。
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");   // 线性放大，非整数倍不毛边
     WaitAssetExtract(window, renderer);
     inputs::SetRenderer(renderer);   // 之后所有 SDL_GetMouseState 都要按画布换算
-    canvas::Init(renderer);          // 800x600 渲染目标纹理；Composite 负责等比铺满整屏
+
+    // 刘海铺满：画面要画到刘海/挖孔那块（否则那一条是黑的），
+    //   再把无法显示内容的安全区换算成画布坐标让 UI 内缩。
+    androidui::ApplyCutoutShortEdges();
+
+    // 屏幕物理尺寸 / 密度（拿不到就用常见全面屏兜底，保证不崩）
+    int physW = 0, physH = 0;
+    float density = 0.0f;
+    androidui::QueryScreen(&physW, &physH, &density);
+    if (physW <= 0 || physH <= 0) { physW = 2400; physH = 1080; }
+    if (density < 1.0f) density = 1.0f;
+    const int landW = (physW > physH ? physW : physH);   // 横屏长边（物理像素）
+    const int landH = (physW > physH ? physH : physW);   // 横屏短边（物理像素）
+
+    int vw = 0, vh = 0;
+    if (const char* cv = getenv("GDXY2_CANVAS"))         // 自检口子：GDXY2_CANVAS=800x600
+        sscanf(cv, "%dx%d", &vw, &vh);
+    if (vw < 320 || vh < 240)
+    {
+        // 像素 / 密度 = dp：和 iOS 的 pt 等效
+        float s = density;
+        // 下限：横屏高度至少给到 iPhone 那套 393（852x393）。
+        //   20:9 的安卓机 dp 高度只有 344~360，比 iPhone 矮，
+        //   系统窗（面板约 400 高）/背包这类窗口会顶出屏幕、底部被切。
+        //   按 393 反推缩放，布局空间就和 iOS 一个量级（1080p@3.0 → 872x393）。
+        const float kMinH = 393.0f;
+        if ((float)landH / s < kMinH) s = (float)landH / kMinH;
+        // 平板 / 电视这种 dp 很大的屏：别把 UI 摊得太小（PC 端 800~1024 宽最好看）
+        const float kMaxW = 1100.0f, kMaxH = 700.0f;
+        if ((float)landW / s > kMaxW) s = (float)landW / kMaxW;
+        if ((float)landH / s > kMaxH) s = (float)landH / kMaxH;
+        vw = (int)((float)landW / s + 0.5f);
+        vh = (int)((float)landH / s + 0.5f);
+    }
+    canvas::InitEx(renderer, vw, vh);
+
+    // ---- 刘海/挖孔/圆角安全区：物理像素 → 画布坐标 ----
+    //   口径和 iOS 完全一致：左右内缩，上/下不内缩（顶部信息栏、右上头像、
+    //   底栏/输入框的 y 都和 PC 一模一样）。
+    {
+        int il = 0, ir = 0, it = 0, ib = 0;
+        const bool hasCut = androidui::QuerySafeInsets(&il, &ir, &it, &ib);
+        const float kx = (float)canvas::GameW() / (float)landW;   // 物理像素 → 画布
+        int sl = 0, sr = 0;
+        if (hasCut) {
+            sl = (int)((float)il * kx + 0.5f);
+            sr = (int)((float)ir * kx + 0.5f);
+            // 保护：算出来的内缩不能超过画布 1/6（横屏时刘海一般 110~130px 物理）
+            if (sl > canvas::GameW() / 6) sl = canvas::GameW() / 6;
+            if (sr > canvas::GameW() / 6) sr = canvas::GameW() / 6;
+        }
+        // 没有 DisplayCutout 的手机：短边像素 <= 900 视为手机，左右各让 44 画布像素
+        //   （和 iOS 的兜底一致；圆角屏即使没报刘海也不会贴边）
+        if (sl <= 0 && sr <= 0 && landH <= 900) { sl = 44; sr = 44; }
+
+        // 左右补成对称（2026-12-13 用户核对 iOS 后的要求）：
+        //   iOS 的 UIKit 横屏安全区是左右对称的（刘海那侧 44pt，另一侧同为 44pt，
+        //   连圆角/home indicator 一起让开），所以在 iOS 上「边距调节」左右默认值都
+        //   是 42。安卓的 DisplayCutout 只报真实挖孔侧（真机 左=110px、右=0），照搬
+        //   会让右侧 HUD 比 iOS 贴边 42px，看着"iOS 两边都缩、安卓只有一边缩"。
+        //   这里按 iOS 口径把没有挖孔的那一侧补成和挖孔侧一样宽。
+        //   单侧真实挖孔时 float 换算后可能差 1px，取大值保证对称。
+        if (sl > 0 || sr > 0) {
+            const int m = (sl > sr) ? sl : sr;
+            sl = m; sr = m;
+        }
+
+        ui::SetSafeInsets(sl, sr, 0, 0);
+        ui::SetMobileUI(true);   // 系统窗里才会出现「边距调节」入口（和 iOS 一致）
+
+        // 上次「边距调节」存下来的手工微调（叠加在安全区之上；默认 0）
+        int adjL = 0, adjR = 0;
+        IniConfig::ReadInt("gdxy2.ini", "MobileUI", "LeftAdj",  &adjL);
+        IniConfig::ReadInt("gdxy2.ini", "MobileUI", "RightAdj", &adjR);
+        ui::SetSideAdjust(adjL, adjR);
+
+        Log("[SAFE] 安卓 屏幕 %dx%d 密度 %.2f → 画布 %dx%d；刘海 物理 左=%d 右=%d 上=%d 下=%d"
+            " → 内缩 左=%d 右=%d（手工微调 %+d/%+d，实际 左=%d 右=%d）\n",
+            physW, physH, density, canvas::GameW(), canvas::GameH(),
+            il, ir, it, ib, sl, sr, adjL, adjR, ui::SafeLeft(), ui::SafeRight());
+    }
 #endif
     int jc = 0;   // 多开外壳接管标记：仅 Win32 会置 1，移动端恒为 0
 #if defined(_WIN32) || defined(__WIN32__)   // 多开外壳要有窗口父级，只有 Win32 有，移动端整块跳过
@@ -20865,11 +20977,32 @@ int main(int argc,char* argv[])
     SDL_Quit();
 
 #if !defined(GDXY2_ANDROID)
+    // 停 openh 后台线程、断开服务端、卸载 openh.dll（避免进程被强杀时 DLL 线程写坏状态）
     H264_Shutdown();
+
+    //  多开外壳宿主：本进程的游戏已经退出了，但外壳里还有别的游戏标签在跑。
+    //  进程不能就这么结束 —— 外壳窗口建在本进程里，一起结束会把别的标签也带走。
+    //  这里接着跑外壳自己的消息循环，直到用户把外壳关掉（JcRunShellLoop 返回 0）。
     if (jc == 1)
         JcRunShellLoop();
+#endif
+
+#if defined(GDXY2_ANDROID)
+    // 安卓：main 返回只是 SDL_main 线程结束，Activity 和进程都还在 ——
+    //   现象就是「画面没了、能看到桌面，但进程没死」，再点桌面图标会复用这个已经跑完的
+    //   native 线程（起来就是残的：没声音、点按钮没反应）。
+    //   收尾（保险箱落盘 / 世界同步下线 / SDL_Quit）都做完了，这里直接结束进程，
+    //   保证下次点图标是干干净净的全新启动。
+    //
+    //   注意顺序：必须**先**让 Activity 自己 finish，再杀进程。
+    //   只 _exit 会让 ActivityManager 认为「前台 Activity 所在进程被杀」而立刻重启进程
+    //   （logcat: Start proc ... for pre-top-activity），表现就是点了退出游戏又自己冒出来。
     Log("[EXIT] 安卓：收尾完成，结束进程 pid=%d\n", (int)getpid());
+#if defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)
+    androidui::FinishActivity();
+#endif
     fflush(nullptr);
+    SDL_Delay(150);        // 给 AMS 一点时间处理 finish 的 binder，再结束进程
     _exit(0);
 #endif
 

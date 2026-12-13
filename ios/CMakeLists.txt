@@ -133,10 +133,13 @@ list(FILTER GD_GAME_SRC EXCLUDE REGEX "/src/(h264|openh_bridge)/")
 # 纯 C 源码：上面只 glob 了 .cpp，这两个得点名加（与 Android.mk 完全一致）
 #   src/core/tweetnacl.c → Ed25519 验签，GameData.cpp 在用
 #   src/sqlite3.c        → SQLite amalgamation，SQLiteDB.cpp 在用
-# 漏掉它们的后果是链接期 undefined symbol: crypto_sign_open / sqlite3_open_v2
+#   src/audio/gsm610/*.c → GSM 6.10 解码器（老客户端音效全是这个格式，见 audio/GsmWav.h）
+# 漏掉它们的后果是链接期 undefined symbol: crypto_sign_open / sqlite3_open_v2 / gsm_create
+file(GLOB GD_GSM610_SRC "${GD_ROOT}/src/audio/gsm610/*.c")
 list(APPEND GD_GAME_SRC
     "${GD_ROOT}/src/core/tweetnacl.c"
-    "${GD_ROOT}/src/sqlite3.c")
+    "${GD_ROOT}/src/sqlite3.c"
+    ${GD_GSM610_SRC})
 
 # 平台层：posix 主体 + 三个垫片（安卓/iOS 共用）+ iOS 入口胶水
 set(GD_PLAT_SRC

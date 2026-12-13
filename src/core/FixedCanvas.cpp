@@ -1,4 +1,4 @@
-#include "FixedCanvas.h"
+#include "core/FixedCanvas.h"
 
 // iOS 构建里 GDXY2_ANDROID 也是定义着的（源码里它代表"移动端 vs PC"），
 // 但 iOS SDK 没有 android/log.h，所以这里显式排除 iOS，改走 stderr。
@@ -16,9 +16,15 @@ namespace canvas {
 
 static SDL_Renderer* g_renderer = nullptr;
 static SDL_Texture*  g_canvas = nullptr;
+// 画布逻辑尺寸（引擎坐标系）。main.cpp 按「屏幕像素 / 密度」写进来的。
+static int g_w = GAME_W;
+static int g_h = GAME_H;
 // 上一帧合成时用的目标矩形（窗口坐标）。输入反算要用同一个矩形，
-// 否则真机换分辨率 / 旋转后点击会偏。
+// 否则真机换分辨率 / 旋转后点击会偏。铺满模式下恒为 (0,0,输出宽,输出高)。
 static SDL_Rect g_dst = { 0, 0, 0, 0 };
+
+int GameW() { return g_w; }
+int GameH() { return g_h; }
 
 bool Active()
 {
@@ -27,17 +33,27 @@ bool Active()
 
 void Init(SDL_Renderer* renderer)
 {
-    if (!renderer || g_canvas) return;
-    g_renderer = renderer;
+    InitEx(renderer, GAME_W, GAME_H);
+}
 
-    // 缩小/放大都用线性过滤：手机上多是 1.1x~1.6x 的非整数倍，
+void InitEx(SDL_Renderer* renderer, int w, int h)
+{
+    if (!renderer || g_canvas) return;
+    if (w < 200) w = 200;          // 荒谬尺寸兜底，别让后面除零
+    if (h < 150) h = 150;
+
+    g_renderer = renderer;
+    g_w = w;
+    g_h = h;
+
+    // 缩小/放大都用线性过滤：手机上多是 1.1x~3x 的非整数倍，
     // nearest 会让文字和 UI 边框出现断行、毛边。
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
 
     g_canvas = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
-                                 SDL_TEXTUREACCESS_TARGET, GAME_W, GAME_H);
+                                 SDL_TEXTUREACCESS_TARGET, g_w, g_h);
     if (!g_canvas) {
-        CANVAS_LOG("[CANVAS] 建 800x600 目标纹理失败：%s", SDL_GetError());
+        CANVAS_LOG("[CANVAS] 建 %dx%d 目标纹理失败：%s", g_w, g_h, SDL_GetError());
         return;
     }
     SDL_SetTextureBlendMode(g_canvas, SDL_BLENDMODE_NONE);
@@ -46,25 +62,32 @@ void Init(SDL_Renderer* renderer)
     }
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
-    CANVAS_LOG("[CANVAS] 固定画布就绪 800x600");
+    // 自检：画布尺寸和屏幕尺寸都打出来，真机上"有黑边/画面偏"一眼能对上
+    {
+        int ow = 0, oh = 0;
+        SDL_GetRendererOutputSize(renderer, &ow, &oh);
+        // 先按当前输出尺寸记一份合成矩形：第一帧之前进来的触摸也能反算对
+        if (ow > 0 && oh > 0) { g_dst.x = 0; g_dst.y = 0; g_dst.w = ow; g_dst.h = oh; }
+        CANVAS_LOG("[CANVAS] 画布 %dx%d，屏幕输出 %dx%d（铺满，缩放 %.3fx %.3fx）",
+                   g_w, g_h, ow, oh,
+                   ow > 0 ? (float)ow / (float)g_w : 0.0f,
+                   oh > 0 ? (float)oh / (float)g_h : 0.0f);
+    }
 }
 
-// 由 Composite 计算并缓存：窗口尺寸 -> 画布等比放大后的目标矩形
+// 由 Composite 计算并缓存：画布 -> 屏幕像素的铺满矩形
 static void UpdateDst(SDL_Renderer* renderer)
 {
     int ow = 0, oh = 0;
     SDL_GetRendererOutputSize(renderer, &ow, &oh);
-    if (ow <= 0 || oh <= 0) return;
+    if (ow <= 0 || oh <= 0) return;      // 拿不到就沿用上一次的矩形
 
-    float sx = (float)ow / (float)GAME_W;
-    float sy = (float)oh / (float)GAME_H;
-    float s = (sx < sy) ? sx : sy;
-    int w = (int)(GAME_W * s + 0.5f);
-    int h = (int)(GAME_H * s + 0.5f);
-    g_dst.x = (ow - w) / 2;
-    g_dst.y = (oh - h) / 2;
-    g_dst.w = w;
-    g_dst.h = h;
+    // 铺满而不是"等比留黑边"：画布宽高比就是按屏幕算出来的（像素/密度，横竖同比例），
+    // 所以这里两个方向各自铺满＝等比放大。窗口被系统改小（导航栏）时也只是轻微拉伸。
+    g_dst.x = 0;
+    g_dst.y = 0;
+    g_dst.w = ow;
+    g_dst.h = oh;
 }
 
 void Composite(SDL_Renderer* renderer)
@@ -105,15 +128,17 @@ bool WindowToGame(int& x, int& y)
 {
     if (!g_canvas || g_dst.w <= 0 || g_dst.h <= 0) return false;
 
-    float s = (float)g_dst.w / (float)GAME_W;
-    if (s <= 0.0f) return false;
+    // 铺满：x/y 两个方向各自反算（和 Composite 用同一个矩形）
+    const float sx = (float)g_dst.w / (float)g_w;
+    const float sy = (float)g_dst.h / (float)g_h;
+    if (sx <= 0.0f || sy <= 0.0f) return false;
 
-    float fx = ((float)x - (float)g_dst.x) / s;
-    float fy = ((float)y - (float)g_dst.y) / s;
+    float fx = ((float)x - (float)g_dst.x) / sx;
+    float fy = ((float)y - (float)g_dst.y) / sy;
     if (fx < 0.0f) fx = 0.0f;
     if (fy < 0.0f) fy = 0.0f;
-    if (fx > (float)(GAME_W - 1)) fx = (float)(GAME_W - 1);
-    if (fy > (float)(GAME_H - 1)) fy = (float)(GAME_H - 1);
+    if (fx > (float)(g_w - 1)) fx = (float)(g_w - 1);
+    if (fy > (float)(g_h - 1)) fy = (float)(g_h - 1);
     x = (int)(fx + 0.5f);
     y = (int)(fy + 0.5f);
     return true;

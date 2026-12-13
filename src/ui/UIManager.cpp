@@ -109,12 +109,30 @@ bool UIManager::HandleEvent(const SDL_Event& e)
 
 bool UIManager::HandleFingerEvent(const SDL_Event& e, int screenW, int screenH)
 {
-#if defined(GDXY2_IOS)
-    // 只有这三种触摸事件参与拖窗
+#if defined(GDXY2_IOS) || defined(GDXY2_ANDROID)
+    // 只有这三种触摸事件参与拖窗 / 双击关窗
     if (e.type != SDL_FINGERDOWN && e.type != SDL_FINGERMOTION && e.type != SDL_FINGERUP)
         return false;
+    if (screenW <= 0 || screenH <= 0)
+        return false;
 
-    // 正在拖的那个窗口优先（手指可能已经移出窗口矩形）
+    if (e.type == SDL_FINGERDOWN)
+    {
+        // 按下：只交给"最上面那个命中"的窗口。
+        //   以前是整串遍历（HandleFingerDrag 按下恒返回 false），几层窗口叠在一起时
+        //   会同时进入"待命"，一拖就几个窗一起动、一双击就关掉一串。
+        const int x = (int)(e.tfinger.x * (float)screenW + 0.5f);
+        const int y = (int)(e.tfinger.y * (float)screenH + 0.5f);
+        for (auto it = windows.rbegin(); it != windows.rend(); ++it)
+        {
+            UIWindow* w = *it;
+            if (w && w->IsOpen() && w->ContainsPoint(x, y))
+                return w->HandleFingerDrag(e, screenW, screenH);   // 这里恒 false：不吞按下
+        }
+        return false;
+    }
+
+    // 拖动/抬起：喂给"手上正拿着这根手指"的窗口（手指可能已经移出窗口矩形）
     for (auto it = windows.rbegin(); it != windows.rend(); ++it)
     {
         UIWindow* w = *it;

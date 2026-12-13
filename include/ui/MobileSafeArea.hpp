@@ -4,8 +4,10 @@
 //  移动端 HUD 安全区内缩量
 //    手机（尤其 iPhone 刘海屏 + 四角圆角）横屏时，屏幕最左/最右边缘被刘海
 //    和圆角吃掉，贴边的 HUD 控件既看不见也点不到。
-//    这里只提供一组"内缩像素值"，PC 与安卓保持 0，行为完全不变；
-//    由 main.cpp 在 iOS 拿到窗口尺寸后按屏幕短边判断并写入。
+//    这里只提供一组"内缩像素值"：PC 恒为 0，行为完全不变；
+//    iOS 由 main.cpp 拿 UIKit 的 safeAreaInsets 写入；
+//    安卓由 main.cpp 读 DisplayCutout（platform/android_ui.cpp）换算成画布坐标写入
+//    （画布 = 物理像素/密度，见 core/FixedCanvas.h，所以两边像素口径一致）。
 //
 //    底部（SafeBottom）2026-12-12 起固定为 0：用户要求底部控件的 y 坐标和 PC
 //    完全一致（PC 底栏/按钮就是贴底的），不再按安全区上抬 —— 白色 home indicator
@@ -30,8 +32,8 @@ inline int& SafeBottomRef() { static int v = 0; return v; }
 inline int& AdjLeftRef()  { static int v = 0; return v; }
 inline int& AdjRightRef() { static int v = 0; return v; }
 
-// 是否是移动端（iPhone 真机）：只用来决定「边距调节」入口显不显示，
-//   不参与任何坐标计算；PC/安卓恒 false。
+// 是否是移动端（iPhone / 安卓真机）：只用来决定「边距调节」入口显不显示，
+//   不参与任何坐标计算；PC 恒 false。
 inline bool& MobileUIRef() { static bool v = false; return v; }
 
 // 系统安全区本身（不含手工微调），调节界面用它当滑块的"默认位置"
