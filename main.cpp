@@ -19522,13 +19522,17 @@ std::function<void()> openDivineFn;
                 }
 
                 // ---- 回合进度（lua 辅助/战斗_回合.lua 左上角 10,75；文字 15,80 / 40,82）----
+                //   移动端要再往右让出刘海/圆角：iOS 横屏左侧 safeAreaInsets≈42pt，
+                //   安卓挖孔屏同理（ui::SafeLeft 已经含「边距调节」的手工微调）。
+                //   PC 上恒为 0，坐标与原来逐像素一致。
                 if (TextRender::Get().Ready()) {
                     const int roundSize = std::max(12, (int)std::lround(16.0f * uiScale));
+                    const int rSafeL   = ui::SafeLeft();
                     if (battleRoundBgLoaded) {
                         const WasFrame* rf = battleRoundBg.GetFrame(battleRoundBg.GetCurrentFrame());
                         if (rf) {
                             SDL_Rect dst = {
-                                (int)std::lround(10.0f * uiScale),
+                                rSafeL + (int)std::lround(10.0f * uiScale),
                                 (int)std::lround(75.0f * uiScale),
                                 (int)std::lround((float)rf->width  * uiScale),
                                 (int)std::lround((float)rf->height * uiScale)
@@ -19542,16 +19546,16 @@ std::function<void()> openDivineFn;
                     tsGreen.shadow = true;
                     TextStyle tsYellow = tsGreen;
                     tsYellow.color = { 255, 255, 0, 255 };
-                    const int rx = (int)std::lround(15.0f * uiScale);
+                    const int rx = rSafeL + (int)std::lround(15.0f * uiScale);
                     const int ry = (int)std::lround(80.0f * uiScale);
                     TextRender::Get().Draw("第", rx, ry, tsGreen);
                     const std::string rnum = std::to_string(battleField.Round());
                     TextRender::Get().Draw(rnum,
-                        (int)std::lround(37.0f * uiScale),
+                        rSafeL + (int)std::lround(37.0f * uiScale),
                         (int)std::lround(79.0f * uiScale), tsYellow);
                     const int numW = TextRender::Get().Width(rnum, roundSize, false);
                     TextRender::Get().Draw("回合",
-                        (int)std::lround(40.0f * uiScale) + numW + 2, ry, tsGreen);
+                        rSafeL + (int)std::lround(40.0f * uiScale) + numW + 2, ry, tsGreen);
                 }
 
                 // ---- P4：指令菜单 / 5 秒倒计时 / 目标框 ----

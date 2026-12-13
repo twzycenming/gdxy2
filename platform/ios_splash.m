@@ -66,14 +66,19 @@ static void SplashBuild(NSString* text)
     vc.view.backgroundColor = SplashBg();
     vc.view.frame = screen;
 
-    // 启动图（就是 Info.plist 里 UILaunchScreen 指向的那张），居中、原尺寸
+    // 启动图（就是 Info.plist 里 UILaunchScreen 指向的那张）：
+    //   必须铺满整屏。以前是按图片原始尺寸居中（contentMode=Center），
+    //   在 2.16:1 的横屏上就是中间一小块 + 四周底色，看着像"没加载完"。
+    //   现在 frame 直接给整屏、contentMode 用 ScaleAspectFill（等同系统启动屏的
+    //   填充方式：按短边铺满、多出来的长边裁掉），横屏/刘海机型都是满屏。
     UIImage* img = SplashImage();
     if (img)
     {
         UIImageView* iv = [[UIImageView alloc] initWithImage:img];
-        iv.frame = CGRectMake(0, 0, img.size.width, img.size.height);
-        iv.center = CGPointMake(screen.size.width / 2.0, screen.size.height / 2.0);
-        iv.contentMode = UIViewContentModeCenter;
+        iv.frame = screen;
+        iv.contentMode = UIViewContentModeScaleAspectFill;
+        iv.clipsToBounds = YES;
+        iv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         iv.userInteractionEnabled = NO;
         [vc.view addSubview:iv];
         g_splashImage = iv;
