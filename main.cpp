@@ -9855,9 +9855,15 @@ std::function<void()> openDivineFn;
 
 
             oldMapTexture = CreateMapSnapshot(renderer, SCREEN_W, SCREEN_H, [&]() {
+                // 注意：这里必须用 camX/camY，不能用全局 viewX/viewY。
+                //   主循环里 16685 行那个 viewX 是**函数内局部变量**，会遮蔽 main.cpp:1307 的全局同名变量；
+                //   本 lambda 在外层作用域，捕获到的是恒为 0 的全局变量 ——
+                //   结果快照永远从地图左上角 (0,0) 烤，而不是当前镜头所在的位置。
+                const int snapViewX = (int)std::lround(camX);
+                const int snapViewY = (int)std::lround(camY);
                 if (map) {
-                    int cc = (viewX + SCREEN_W / 2) / 320;
-                    int cr = (viewY + SCREEN_H / 2) / 240;
+                    int cc = (snapViewX + SCREEN_W / 2) / 320;
+                    int cr = (snapViewY + SCREEN_H / 2) / 240;
                     for (int r = -2; r <= 2; r++)
                         for (int c = -2; c <= 2; c++) {
                             int row = cr + r, col = cc + c;
@@ -9865,7 +9871,7 @@ std::function<void()> openDivineFn;
                                 continue;
                             SDL_Texture* tex = map->getMap(row * map->colNum + col);
                             if (!tex) continue;
-                            SDL_Rect dst = { col * 320 - viewX, row * 240 - viewY, 320, 240 };
+                            SDL_Rect dst = { col * 320 - snapViewX, row * 240 - snapViewY, 320, 240 };
                             SDL_RenderCopy(renderer, tex, nullptr, &dst);
                         }
                 }
@@ -19489,6 +19495,14 @@ std::function<void()> openDivineFn;
                 for (auto& u : battleField.Units()) {
                     if (u.isChild) continue;              // lua 孩子没有气血/魔法，不画双条
                     if (u.vanish || u.hp <= 0) continue;   // 死亡(变墓碑)不画血条/魔法条
+#if defined(GDXY2_RELEASE) || defined(GDXY2_ANDROID)
+                    // 对外包（正式版/安卓/iOS）对齐 lua 战斗\基类\状态.lua:显示
+                    //   「if self.是否敌方 then return」：左侧敌方 10 个对象头顶
+                    //   不画血条/法条（右侧我方照 lua 保留）。
+                    // 只有 PC 开发版（编译开发版.bat，两个宏都不定义）保留敌方
+                    // 双条，便于自检时对着条核战斗数值。
+                    if (u.enemy) continue;
+#endif
                     int cx = 0, top = 0, ctop = 0;
                     if (!actionPlayer.SpriteBounds(u.pos, &cx, &top, &ctop)) continue;
                     battleBar.Draw(renderer, cx, top, ctop, u.hp, u.maxHp, u.mp, u.maxMp);
@@ -20605,6 +20619,20 @@ int main(int argc,char* argv[])
         vh = (int)((float)landH / s + 0.5f);
     }
     canvas::InitEx(renderer, vw, vh);
+
+    // 自检：切图过场用的"离屏快照"纹理在真机上到底建不建得出来。
+    //   建不出来 → CreateMapSnapshot 返回 null → 过场完全没效果（就是"安卓切图没特效"的一种成因）。
+    {
+        SDL_RendererInfo ri{};
+        const char* rn = "?";
+        if (SDL_GetRendererInfo(renderer, &ri) == 0 && ri.name) rn = ri.name;
+        SDL_Texture* probe = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888,
+                                               SDL_TEXTUREACCESS_TARGET, vw, vh);
+        Log("[SNAP] renderer=%s maxtex=%dx%d 试建离屏纹理 %dx%d = %s%s%s\n",
+            rn, ri.max_texture_width, ri.max_texture_height, vw, vh,
+            probe ? "OK" : "失败", probe ? "" : " err=", probe ? "" : SDL_GetError());
+        if (probe) SDL_DestroyTexture(probe);
+    }
 
     // ---- 刘海/挖孔/圆角安全区：物理像素 → 画布坐标 ----
     //   口径和 iOS 完全一致：左右内缩，上/下不内缩（顶部信息栏、右上头像、
