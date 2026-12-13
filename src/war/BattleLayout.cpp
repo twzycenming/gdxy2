@@ -147,12 +147,14 @@ void ComputeBattleLayoutMobile(int screenW, int screenH, BattleLayout& out)
         float x = 0, y = 0;
         switch (row) {
         case 0: x = ex0 + (ex1 - ex0) * t;             y = y0 + (4 - col) * stepY; break;
-        case 1: x = ex0 + (ex1 - ex0) * t + kPetShift; y = y1 - (4 - col) * stepY; break;
-        case 2: x = ax0 + (ax1 - ax0) * t - kPetShift; y = y1 - (4 - col) * stepY; break;
+        case 1: x = ex0 + (ex1 - ex0) * t + kPetShift; y = y1 - col * stepY; break;
+        case 2: x = ax0 + (ax1 - ax0) * t - kPetShift; y = y1 - col * stepY; break;
         case 3: x = ax0 + (ax1 - ax0) * t;             y = y0 + (4 - col) * stepY; break;
-        case 4: x = ax0 + (ax1 - ax0) * t;             y = y0 + (4 - col) * stepY - childDy; break;
-        default:x = ex0 + (ex1 - ex0) * t;             y = y0 + (4 - col) * stepY - childDy; break;
+        case 4: x = ax0 + (ax1 - ax0) * t - 25;        y = y0 + (4 - col) * stepY - childDy; break;
+        default:x = ex0 + (ex1 - ex0) * t + 25;        y = y0 + (4 - col) * stepY - childDy; break;
         }
+        if (x < x0) x = (float)x0;
+        if (x > x1) x = (float)x1;
         dst.x = (int)std::lround(x);
         dst.y = (int)std::lround(y);
     };
