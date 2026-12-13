@@ -20530,6 +20530,11 @@ int main(int argc,char* argv[])
             {
                 if (shortSide <= 500) { pl = 44; pr = 44; }
             }
+            // 真机核对（2026-12-13 用户反馈）：灵动岛机型 UIKit 横屏报 59pt，
+            //   旧版兜底 44 的观感已用户验收，默认上限收回到 44；
+            //   需要更让位时「边距调节」滑块手工上调（上限 120）。
+            if (pl > 44) pl = 44;
+            if (pr > 44) pr = 44;
             // 顶边不内缩：PC 端信息栏就在 y=0，右上头像面板也画在 y=0，
             //   左上信息栏一并下移会和右边错开（真机上看着"偏下"）。
             pt = 0;
@@ -20649,9 +20654,12 @@ int main(int argc,char* argv[])
             if (sl > canvas::GameW() / 6) sl = canvas::GameW() / 6;
             if (sr > canvas::GameW() / 6) sr = canvas::GameW() / 6;
         }
-        // 没有 DisplayCutout 的手机：短边像素 <= 900 视为手机，左右各让 44 画布像素
-        //   （和 iOS 的兜底一致；圆角屏即使没报刘海也不会贴边）
-        if (sl <= 0 && sr <= 0 && landH <= 900) { sl = 44; sr = 44; }
+        // 没有 DisplayCutout（或竖屏只报顶边、左右全 0）的手机：短边 dp <= 500
+        //   视为手机，左右各让 44 画布像素（和 iOS 兜底一致；圆角屏即使没报
+        //   刘海也不会贴边）。旧版按物理像素 <= 900 判断，1080p/1440p 真机
+        //   短边恒 > 900 永远不命中，导致默认不排除安全区 —— 改 dp 口径。
+        const float landHdp = (float)landH / density;
+        if (sl <= 0 && sr <= 0 && landHdp <= 500.0f) { sl = 44; sr = 44; }
 
         // 左右补成对称（2026-12-13 用户核对 iOS 后的要求）：
         //   iOS 的 UIKit 横屏安全区是左右对称的（刘海那侧 44pt，另一侧同为 44pt，

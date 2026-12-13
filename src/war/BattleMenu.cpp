@@ -19,6 +19,7 @@
 #include "core/SkillCatalog.hpp"
 #include "ui/UiDraw.h"
 #include "ui/RichText.h"
+#include "ui/MobileSafeArea.hpp"
 #include "res/ResLoad.h"
 
 // 解包资源目录（用户指定：与打包 WDF 同一份美术资源）
@@ -232,7 +233,10 @@ void BattleMenu::Layout()
     if (pw_ <= 0) pw_ = 60;
     if (ph_ <= 0) ph_ = (summonMode_ ? 92 : 180);
 
-    px_ = w - pw_ - 40;                 // Lua: 引擎.宽度 - 宽度 - 40
+    // 移动端：右缘是刘海/圆角死区，整体左移 SafeRight()（与 GameUI/StatusBar 等
+    //   其它 HUD 同一口径，含「边距调节」手工微调）；召唤菜单同走这里。
+    //   PC 恒 0（SetSafeInsets/ini 微调只在移动端分支写入），坐标与 Lua 1:1 不变。
+    px_ = w - pw_ - 40 - ui::SafeRight();   // Lua: 引擎.宽度 - 宽度 - 40
     py_ = (h - ph_) / 2;                // Lua: (引擎.高度 - 高度) // 2
 
     for (int i = 0; i < nBtn_; ++i) {

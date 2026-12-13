@@ -1,5 +1,6 @@
 #include "war/BattleLayout.h"
 #include "core/MapUtil.hpp"   // LerpPoint
+#include "ui/MobileSafeArea.hpp"
 #include <cmath>
 
 // C1 拆分：原 main.cpp 第 3482~3550 行逐字搬出。
@@ -103,10 +104,6 @@ constexpr int kLuaRowY[6] = {  160,  205, 185, 230, 200,  130 };
 constexpr int kLuaStepX  = 40;
 constexpr int kLuaStepY  = -80;
 
-// 阵型相对中心的极值（用来判断屏幕装不装得下；装得下 k=1，完全按 lua 原像素摆）
-constexpr int kLuaMaxX = 370;   // t[5] 第 5 格：210 + 4*40
-constexpr int kLuaMaxY = 230;   // t[4] 第 1 格
-
 SDL_Point LuaSlot(int row, int col)   // col = 0..4
 {
     return SDL_Point{ kLuaRowX[row] + col * kLuaStepX,
@@ -116,23 +113,36 @@ SDL_Point LuaSlot(int row, int col)   // col = 0..4
 
 void ComputeBattleLayoutMobile(int screenW, int screenH, BattleLayout& out)
 {
-    // lua 是固定像素、不缩放：800×600 下阵型从 -335..+370 / -190..+230。
-    //   屏幕只有 393 高（iPhone 横屏）时下排会掉出画面，所以只在"装不下"时等比压一点，
-    //   装得下（800×600 及更宽更高）就 k=1，和 lua 一模一样。
-    float k = 1.0f;
-    if (screenW > 0 && screenH > 0) {
-        const float kx = (screenW * 0.5f) / (float)kLuaMaxX;
-        const float ky = (screenH * 0.5f) / (float)kLuaMaxY;
-        k = (kx < ky) ? kx : ky;
-        if (k > 1.0f) k = 1.0f;
-    }
-    out.scale = k;
+    // 2026-12-13 真机反馈：393 高横屏下旧版"统一等比压"把顶排脚锚点压到
+    //   y≈59，精灵 1:1 不缩放、约 110 高，整个被顶出屏幕/被顶部 HUD 遮住。
+    //   改"可用带映射"：Y 压进 [顶部HUD+精灵高, 屏高-底栏]，X 同步压进
+    //   [左安全区, 屏宽-右安全区-指令面板]，左右各 15 个对象（含孩子排
+    //   t[5]/t[6]，共 30）完整可见；带有余量时原尺寸居中摆。
+    //   PC 走 ComputeBattleLayout 采样表，不受影响。
+    const int kSpriteH   = 110;  // 站立精灵最大高度（Was::Render 1:1 无缩放）
+    const int kTopHud    = 60;   // 战斗左上信息栏 / 右上头像面板高度
+    const int kBottomBar = 45;   // 底栏 / 输入框预留
+    const int kMenuW     = 100;  // 右侧指令面板 60 + lua 右边距 40
 
-    const int cx = screenW / 2, cy = screenH / 2;
+    const int x0 = ui::SafeLeft();
+    const int x1 = screenW - ui::SafeRight() - kMenuW;
+    const int y0 = kTopHud + kSpriteH;
+    const int y1 = screenH - kBottomBar;
+
+    // lua 阵型（含孩子排）相对中心极值：x -335..370（跨度705），y -190..230（跨度420）
+    float kx = (x1 > x0) ? (float)(x1 - x0) / 705.0f : 1.0f;
+    float ky = (y1 > y0) ? (float)(y1 - y0) / 420.0f : 1.0f;
+    if (kx > 1.0f) kx = 1.0f;
+    if (ky > 1.0f) ky = 1.0f;
+    // 带有余量时阵型在带内居中，不贴边
+    const float ox = x0 + ((x1 - x0) - 705.0f * kx) * 0.5f + 335.0f * kx;
+    const float oy = y0 + ((y1 - y0) - 420.0f * ky) * 0.5f + 190.0f * ky;
+    out.scale = (kx < ky) ? kx : ky;
+
     auto put = [&](SDL_Point& dst, int row, int col) {
         const SDL_Point p = LuaSlot(row, col);
-        dst.x = cx + (int)std::lround(p.x * k);
-        dst.y = cy + (int)std::lround(p.y * k);
+        dst.x = (int)std::lround(ox + p.x * kx);
+        dst.y = (int)std::lround(oy + p.y * ky);
     };
 
     // 我方 1..10 = t[4] 的 3,2,4,1,5 → t[3] 同序（和 lua 的 r 数组一字不差）
