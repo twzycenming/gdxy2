@@ -10,6 +10,7 @@
 #include "ui/ItemTip.h"           // 统一提示控件（印章 / 类别）
 #include "war/BattleItems.h"
 #include "ui/NoticeWindow.h"       // 公共提示弹窗（lua 窗口层:提示窗口）
+#include "ui/MobileSafeArea.hpp"   // ui::IsMobileUI()：移动端点道具只选中、不"拿起"
 
 #include <algorithm>
 #include <cstdio>
@@ -1167,6 +1168,9 @@ bool BagWindow::HandleEvent(const SDL_Event& e)
 
     // lua 道具网格:左键弹起 → 鼠标层.附加 = self.数据[i]:拿起()
     //   点一下物品即进入"跟随鼠标"状态，再点目标格完成换格（不是按住拖拽）。
+    //   移动端（触屏）没有鼠标指针，"拿起"后物品会一直挂在一个看不见的位置上，
+    //   所以触屏上左键只做「选中」：选中态照样亮起，使用/丢弃按钮照样生效，
+    //   但不进入拿起状态（PC 端保持原来的拿起/换格行为）。
     if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT &&
         dragNid_.empty())
     {
@@ -1182,6 +1186,14 @@ bool BagWindow::HandleEvent(const SDL_Event& e)
             if (idx >= 0 && idx < (int)slots_.size())
             {
                 selected_ = idx;
+                if (ui::IsMobileUI())
+                {
+                    Log("[BAG] 触屏点选 格%d id=%d %s x%d（只选中，不拿起）\n",
+                        cell + 1, slots_[idx].itemId, slots_[idx].name.c_str(), slots_[idx].count);
+                    consumed = true;
+                    Layout();
+                    return consumed;
+                }
                 dragNid_  = slots_[idx].nid;
                 dragPos_  = slots_[idx].pos;
                 dragSlot_ = idx;

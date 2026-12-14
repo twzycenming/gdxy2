@@ -10,6 +10,7 @@
 #include "DkLauncher.h"   // JcResizeGameWindow：多开外壳里改分辨率要连外壳一起改
 #include "core/IniConfig.h"   // 分辨率选择写入 gdxy2.ini [Display] Width/Height；多开外壳写 [Launcher] Enable
 #include "ChatBox.h"          // 多开外壳开关切换后的提示（聊天框黄字）
+#include "ui/MobileSafeArea.hpp"   // ui::IsMobileUI()：移动端隐藏分辨率三档、按钮下移到分辨率那一行
 #if defined(_WIN32)
 #include <SDL2/SDL_syswm.h>   // 只有 Win32 才有 WM（HWND/SetParent）；iOS/安卓没有
                               //   注意：iOS 上这个头会 typedef struct _UIWindow UIWindow，
@@ -276,6 +277,14 @@ void SystemWindow::SelectResolution(int idx, bool apply)
 void SystemWindow::LayoutResolution()
 {
     if (resChecks_.size() != 3) return;
+    // 移动端不显示分辨率三档（改窗口大小对手机没有意义，那三个勾选框反而是误点源）；
+    //   这一行腾出来放「边距调节」（左）和「退出游戏」（右），PC 端坐标一律不变。
+    if (ui::IsMobileUI())
+    {
+        for (int i = 0; i < 3; ++i)
+            resChecks_[i]->SetBounds(windowX - 1000, windowY - 1000, 30, 28);   // 挪出窗口 = 不可见/不可点
+        return;
+    }
     for (int i = 0; i < 3; ++i)
         resChecks_[i]->SetBounds(windowX + kResolutionX[i], windowY + 350, 30, 28);
 }
@@ -307,10 +316,18 @@ void SystemWindow::Layout()
     LayoutMobile();
 }
 
-// 移动端「边距调节」按钮：左列 y=312 那排只有「接受组队」复选框（标签从 x≈165 起），
-//   x=26..144 这块是空白，正好放一个 118x26 的按钮，不压任何烘焙文字。
+// 移动端「边距调节」按钮：挪到原来「分辨率」那一行的最左边（该行在移动端已不显示三档勾选），
+//   左边缘与原来的"分辨率"标题同一位置；PC 端仍留在左列 y=312。
 void SystemWindow::LayoutMobile()
 {
+    if (ui::IsMobileUI())
+    {
+        mobileRect_.x = windowX + 26;
+        mobileRect_.y = windowY + 350;
+        mobileRect_.w = 118;
+        mobileRect_.h = 26;
+        return;
+    }
     mobileRect_.x = windowX + 26;
     mobileRect_.y = windowY + 312;
     mobileRect_.w = 118;
@@ -319,8 +336,17 @@ void SystemWindow::LayoutMobile()
 
 void SystemWindow::LayoutQuit()
 {
-    // 右列 y=316 这排原界面空着（左列同排是「接受组队」复选框，标签到 x≈223），
-    // 面板右缘 441 再留 23px 边距，够放一个 156x26 的按钮。
+    // 移动端：挪到「分辨率」那一行的右边（与边距调节同一排，右侧留 26px）。
+    if (ui::IsMobileUI())
+    {
+        quitRect_.x = windowX + kPanelW - 26 - 156;
+        quitRect_.y = windowY + 350;
+        quitRect_.w = 156;
+        quitRect_.h = 26;
+        return;
+    }
+    // PC：右列 y=316 这排原界面空着（左列同排是「接受组队」复选框，标签到 x≈223），
+    //   面板右缘 441 再留 23px 边距，够放一个 156x26 的按钮。
     quitRect_.x = windowX + 262;
     quitRect_.y = windowY + 312;
     quitRect_.w = 156;
@@ -489,6 +515,8 @@ void SystemWindow::Render()
     }
 
     // 分辨率单选标签：背景图底部是空白区，不会和自带文字标签重叠
+    //   移动端整行不显示（改窗口尺寸对手机没意义，那一行改成 边距调节 / 退出游戏 两个按钮）
+    if (!ui::IsMobileUI())
     {
         TextStyle head;
         head.size = 14;

@@ -68,9 +68,9 @@ bool InfoBar::Init(SDL_Renderer* renderer, int screenW, int screenH)
     partnerBtn_.OnClick = [this]() { if (OnOpenPartner) OnOpenPartner(); };
 
     const bool ok = bg_.GetFrame(0) != nullptr;
-    Log("[INFOBAR] 初始化 底图=%d 当前地图=%d 世界地图=%d 商城=%d 助战=%d 伙伴=%d\n",
+    Log("[INFOBAR] 初始化 底图=%d 当前地图=%d 世界地图=%d 商城=%d 伙伴=%d（「助」已移除）\n",
         ok ? 1 : 0, mapBtn_.GetRect().w, worldBtn_.GetRect().w,
-        mallBtn_.GetRect().w, assistBtn_.GetRect().w, partnerBtn_.GetRect().w);
+        mallBtn_.GetRect().w, partnerBtn_.GetRect().w);
     return ok;
 }
 
@@ -98,7 +98,7 @@ void InfoBar::LayoutButtons()
     mapBtn_.SetBounds(108+offX_, 25+offY_, 11, 11);      // 当前地图（小地图）
     worldBtn_.SetBounds(112+offX_, 13+offY_, 11, 11);    // 世界地图（大地图）
     mallBtn_.SetBounds(140+offX_, 0+offY_, 32, 32);      // 游戏商城
-    assistBtn_.SetBounds(21+offX_, 41+offY_, 20, 17);    // 召唤账号其他角色（助手）
+    // 「助」（召唤账号其他角色）按钮已按需求删除：不再摆位，也不参与渲染/命中。
     partnerBtn_.SetBounds(1+offX_, 41+offY_, 20, 17);    // 邀请伙伴加入（伙伴）
 }
 
@@ -115,7 +115,6 @@ void InfoBar::Update()
     mapBtn_.Update();
     worldBtn_.Update();
     mallBtn_.Update();
-    assistBtn_.Update();
     partnerBtn_.Update();
 }
 
@@ -134,10 +133,8 @@ void InfoBar::Render()
     mapBtn_.Render();
     worldBtn_.Render();
     mallBtn_.Render();
-    assistBtn_.Render();
     partnerBtn_.Render();
 
-    DrawSmallButtonLabel(assistBtn_, "助");
     DrawSmallButtonLabel(partnerBtn_, "伙");
 }
 
@@ -194,7 +191,6 @@ void InfoBar::RenderTip()
     if (mapBtn_.HitTest(mx, my))       tip = "当前地图";
     else if (worldBtn_.HitTest(mx, my)) tip = "世界地图";
     else if (mallBtn_.HitTest(mx, my))  tip = "游戏商城";
-    else if (assistBtn_.HitTest(mx, my)) tip = "召唤账号其他角色";
     else if (partnerBtn_.HitTest(mx, my)) tip = "邀请伙伴加入";
     else if (mx >= 116+offX_ && mx < 127+offX_ && my >= 1+offY_ && my < 12+offY_) tip = "快捷键";
     else if (mx >= 122+offX_ && mx < 136+offX_ && my >= 1+offY_ && my < 36+offY_) tip = "信息";
@@ -225,7 +221,6 @@ bool InfoBar::HandleEvent(const SDL_Event& e)
     consumed |= mapBtn_.HandleEvent(e);
     consumed |= worldBtn_.HandleEvent(e);
     consumed |= mallBtn_.HandleEvent(e);
-    consumed |= assistBtn_.HandleEvent(e);
     consumed |= partnerBtn_.HandleEvent(e);
     return consumed;
 }
@@ -233,6 +228,5 @@ bool InfoBar::HandleEvent(const SDL_Event& e)
 bool InfoBar::HoverAny(int mx, int my) const
 {
     return mapBtn_.HitTest(mx, my) || worldBtn_.HitTest(mx, my) ||
-           mallBtn_.HitTest(mx, my) || assistBtn_.HitTest(mx, my) ||
-           partnerBtn_.HitTest(mx, my);
+           mallBtn_.HitTest(mx, my) || partnerBtn_.HitTest(mx, my);
 }

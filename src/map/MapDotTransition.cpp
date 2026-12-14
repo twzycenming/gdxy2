@@ -112,8 +112,10 @@ bool MapDotTransition::Init(
         g_maxDtMs = 0.f;
         g_modeNo  = mode;
         g_dumped  = false;
-        Log("[TRANS] 开始 模式%d(1=切条向下 2=右下缩小 3=渐变 4=横条扫动) 屏幕%dx%d\n", mode, w, h);
     }
+    // 常开一行（切图很少发生，不受 GDXY2_TRANSLOG 控制）：
+    //   真机上"切图没特效"要么是纹理为 null，要么是没画进当前渲染目标，这行能直接分辨。
+    Log("[TRANS] 开始 模式%d 快照纹理=%p 屏幕%dx%d\n", mode, (void*)mTexture, w, h);
 
     return true;
 }
@@ -225,6 +227,17 @@ void MapDotTransition::Render(SDL_Renderer* renderer)
 {
     if(mFinished || !mTexture)
         return;
+
+    // 首帧自检：确认真的画了一刀（画在哪个目标上、纹理是不是空）
+    {
+        static const void* s_drawnFor = nullptr;
+        if (s_drawnFor != (const void*)mTexture)
+        {
+            s_drawnFor = (const void*)mTexture;
+            Log("[TRANS] 首帧绘制 模式%d 纹理=%p 渲染目标=%p\n", (int)mMode,
+                (void*)mTexture, (void*)SDL_GetRenderTarget(renderer));
+        }
+    }
 
     //----------------------------------
     // 模式1 / 模式4：按条子画

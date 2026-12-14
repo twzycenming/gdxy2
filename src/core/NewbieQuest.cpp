@@ -407,6 +407,19 @@ int LearnNewbieSkills(RoleInfo& role, std::string* chat, std::string* failed, st
 namespace NewbieQuest
 {
 
+// 师门技能名表（供战斗里按外形种族挑技能用；_一法 表口径，key = 种族*1000 + 性别）
+std::vector<std::string> SkillSetOf(int race, int sex)
+{
+    std::vector<std::string> out;
+    const std::vector<const char*>* row = NewbieSkillSetVecOf(race * 1000 + sex);
+    if (!row) return out;
+    for (size_t i = 0; i < row->size(); ++i) {
+        const char* nm = (*row)[i];
+        if (nm && nm[0]) out.push_back(nm);
+    }
+    return out;
+}
+
 int Progress(long long roleId)
 {
     QuestData d = Load(roleId);

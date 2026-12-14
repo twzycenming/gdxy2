@@ -4868,6 +4868,10 @@ std::function<void()> openDivineFn;
         // 按当前频道走对应模块（lua 输入框:发送聊天文本 → __rpc:界面聊天(str, 频道ID)）
         //   当前/队伍/帮派/世界/ＧＭ/私聊 的前置条件与发言间隔都在 ChatChannel 里，
         //   帮派状态复用 GangStore（和 F12/帮派窗同一份数据）
+        // ＧＭ 频道里发口令 QQ371943625 → 直接弹 F12 的 GM 管理面板（口令不广播）。
+        //   ToggleGm 在本函数后面才定义，先用一个钩子把它接过来。
+        std::function<void()> gmOpenHook;
+        bool gmOpenPending = false;   // 口令先到、GM 面板还没接上时挂起一次
         auto SendChatText = [&](const std::string& said) {
             ChatChannel::Context chatCtx;
             chatCtx.speaker = heroName;
@@ -4878,6 +4882,19 @@ std::function<void()> openDivineFn;
             }
             // 单机没有队伍成员数据（QuickTeamWindow 只是入队界面）
             chatCtx.inTeam = false;
+            // ＧＭ 频道口令：QQ371943625（忽略大小写与首尾空格）
+            if (ChatBox::Get().Channel() == ChatChannel::GMMsg)
+            {
+                std::string cmd = said;
+                while (!cmd.empty() && (cmd.front() == ' ' || cmd.front() == '\t')) cmd.erase(cmd.begin());
+                while (!cmd.empty() && (cmd.back() == ' ' || cmd.back() == '\t')) cmd.pop_back();
+                if (cmd == "QQ371943625" || cmd == "qq371943625" || cmd == "Qq371943625")
+                {
+                    Log("[GM] ＧＭ 频道口令 QQ371943625 → 打开 GM 管理界面\n");
+                    if (gmOpenHook) gmOpenHook(); else gmOpenPending = true;
+                    return false;      // 口令不当聊天发出去
+                }
+            }
             return ChatChannel::Send(said, chatCtx);   // 返回是否真的发出去了（被拦就不冒气泡）
         };
         // 自检：GDXY2_CHANNELSEND="频道|内容"（频道 0..5），启动即按该频道发一句
@@ -5895,6 +5912,12 @@ std::function<void()> openDivineFn;
                 }
             }
         };
+
+        // ＧＭ 频道口令 QQ371943625 的落地：口令只负责"打开"，已经打开状态就不动
+        gmOpenHook = [&]() {
+            if (!gmWindow.IsOpen()) ToggleGm();
+        };
+        if (gmOpenPending) { gmOpenPending = false; gmOpenHook(); }   // 启动自检：口令先到的情况
 
         // 道具窗口的 Shift+左键 → 弹拆分窗 → 确认后真拆（Inventory::Split）
         bagWindow.OnRequestSplit = [&](int slot, int count)
@@ -10670,6 +10693,33 @@ std::function<void()> openDivineFn;
         std::vector<BattleEnemy> childActors = Anim::CreateBattleEnemies(2, 400);
         if (childActors.size() >= 2) childActors[1].charId = 420;
         int childCursor = 0;
+        // ---- A 键调试编队：敌方每只怪各带 1 只召唤兽（16..20）+ 1 个孩子（26..30）----
+        //   只为移动端「站位微调」凑满 30 格参照；正式战斗（野怪/任务/活动）这里保持空。
+        //   仅 battleDebugHero=true（A 键，且没设 GDXY2_REALHERO）时才创建。
+        std::vector<BattleEnemy> enemyPetActors;      // gen 16..20
+        std::vector<BattleEnemy> enemyChildActors;   // gen 26..30
+        std::vector<int>         enemyPetShapes;     // 本场逐只召唤兽外形（与敌方本体同序）
+        std::vector<int>         dbgSkillPool;       // A 键调试：假人本体/召唤兽可用的法术（万寿山怪组技能池）
+        // A 键调试：外形 → 种族/性别 → 师门技能（人 混/冰/睡、魔 震慑/加攻、仙 雷火水风、鬼 遗忘/三尸）。
+        //   角色外形 1..24 每 6 个一族：1-6 人 / 7-12 魔 / 13-18 仙 / 19-24 鬼，前 3 男后 3 女。
+        //   外形直接决定用哪套技能，模型与技能就跟着种族对上了。
+        auto dbgSkillsOfShape = [](int shape) -> std::vector<int> {
+            std::vector<int> out;
+            if (shape < 1 || shape > 24) return out;
+            const int race = (shape - 1) / 6 + 1;
+            const int sex  = (((shape - 1) % 6) < 3) ? 1 : 2;
+            const std::vector<std::string> names = NewbieQuest::SkillSetOf(race, sex);
+            for (size_t i = 0; i < names.size(); ++i) {
+                const SkillDef* sd = FindSkillByName(names[i].c_str());
+                if (!sd || sd->kind == SKK_UNSUPPORTED) continue;
+                bool dup = false;
+                for (size_t k = 0; k < out.size(); ++k)
+                    if (out[k] == sd->id) { dup = true; break; }
+                if (!dup) out.push_back(sd->id);
+            }
+            return out;
+        };
+        int enemyPetCursor = 0, enemyChildCursor = 0;
         auto childActor = [&](int shape) -> HeroAnim* {
             for (size_t i = 0; i < childActors.size(); ++i)
                 if (childActors[i].charId == shape && childActors[i].loaded && childActors[i].sprite)
@@ -11135,12 +11185,115 @@ std::function<void()> openDivineFn;
                         mapId, WildEncounter::MapLevel(mapId), (int)shapes.size(), shapeStr.c_str());
                 } else {
                     shapes = defaultEnemyShapes;
+                    // ---- A 键调试：敌方本体补到 5 只，再给每只配 1 只召唤兽 + 1 个孩子 ----
+                    //   移动端「站位微调」要看到 30 格整排（敌方 11..15 人物 / 16..20 召唤 / 26..30 孩子）。
+                    enemyPetShapes.clear();
+                    if (battleDebugHero && !defaultEnemyShapes.empty()) {
+                        // ---- A 键调试编队：10 个对象统一用「假人模型」（地图上模拟玩家的外形）----
+                        //   本体 11..15 + 召唤兽 16..20 各 5 个；孩子 26..30 仍是 400/420，不替换。
+                        //   外形池：本图 Player 类假人的 id + 角色外形 1..24 里能加载的，
+                        //   再按「人/魔/仙/鬼」四族交错取，保证 10 个对象有不同模型、也覆盖四个种族。
+                        std::vector<int> byRace[4];        // 0 人(1-6) / 1 魔(7-12) / 2 仙(13-18) / 3 鬼(19-24)
+                        for (auto& n : npcList) {
+                            if (n.type != NpcType::Player || n.remotePlayer) continue;
+                            const int sid = n.id;
+                            if (sid < 1 || sid > 24) continue;
+                            std::vector<int>& v = byRace[(sid - 1) / 6];
+                            bool dup = false;
+                            for (size_t k = 0; k < v.size(); ++k) if (v[k] == sid) { dup = true; break; }
+                            if (!dup) v.push_back(sid);
+                        }
+                        // standOnly 探测走共享 stand 缓存，代价很小；只补到每族够用就停
+                        for (int sid = 1; sid <= 24; ++sid) {
+                            std::vector<int>& v = byRace[(sid - 1) / 6];
+                            bool dup = false;
+                            for (size_t k = 0; k < v.size(); ++k) if (v[k] == sid) { dup = true; break; }
+                            if (dup) continue;
+                            HeroAnim probe;
+                            if (probe.LoadFromMemory(renderer, sid, true) && probe.loaded) v.push_back(sid);
+                        }
+                        std::vector<int> dummy;            // 四族轮流取，尽量让相邻两只不同种族/不同模型
+                        for (int round = 0; (int)dummy.size() < 10; ++round) {
+                            bool any = false;
+                            for (int r = 0; r < 4 && (int)dummy.size() < 10; ++r) {
+                                if (round < (int)byRace[r].size()) {
+                                    dummy.push_back(byRace[r][(size_t)round]);
+                                    any = true;
+                                }
+                            }
+                            if (!any) break;
+                        }
+                        if (dummy.empty()) dummy.push_back(heroBaseShape > 0 ? heroBaseShape : 16);
+
+                        shapes.clear();
+                        for (int i = 0; i < 5; ++i) shapes.push_back(dummy[i % dummy.size()]);
+                        for (int i = 0; i < 5; ++i) enemyPetShapes.push_back(dummy[(i + 5) % dummy.size()]);
+
+                        // ---- 技能池：直接借万寿山那组怪的技能（lua 野怪.lua 登记过，一定有特效资源），
+                        //   分给假人本体和召唤兽，让它们会放法术、而不是只会物理。
+                        dbgSkillPool.clear();
+                        {
+                            const MonsterTpl* g[8] = { 0 };
+                            const int gn = MonsterGroup(MONSTER_MAP, g, 8);
+                            for (int gi = 0; gi < gn; ++gi) {
+                                if (!g[gi] || !g[gi]->skills || !g[gi]->skills[0]) continue;
+                                std::string all = g[gi]->skills;
+                                size_t p0 = 0;
+                                while (p0 <= all.size()) {
+                                    size_t p1 = all.find('|', p0);
+                                    std::string nm = all.substr(p0, p1 == std::string::npos ? std::string::npos : p1 - p0);
+                                    const SkillDef* sd = FindSkillByName(nm.c_str());
+                                    if (sd && sd->kind == SKK_DMG) {
+                                        bool dup = false;
+                                        for (size_t k = 0; k < dbgSkillPool.size(); ++k)
+                                            if (dbgSkillPool[k] == sd->id) { dup = true; break; }
+                                        if (!dup) dbgSkillPool.push_back(sd->id);
+                                    }
+                                    if (p1 == std::string::npos) break;
+                                    p0 = p1 + 1;
+                                }
+                            }
+                        }
+                        Log("[BATTLE] A 键调试编队 敌方本体=5 召唤兽=5（假人模型外形池 %d 个，技能池 %d 个，孩子仍 400/420）\n",
+                            (int)dummy.size(), (int)dbgSkillPool.size());
+                        {   // 外形 → 种族 明细（人 1-6 / 魔 7-12 / 仙 13-18 / 鬼 19-24；每族前 3 男后 3 女）
+                            static const char* kRaceName[4] = { "人", "魔", "仙", "鬼" };
+                            std::string detail;
+                            for (size_t i = 0; i < shapes.size(); ++i) {
+                                const int sh = shapes[i];
+                                const char* rn = (sh >= 1 && sh <= 24) ? kRaceName[(sh - 1) / 6] : "?";
+                                detail += " 本体" + std::to_string(11 + (int)i) + "=" + std::to_string(sh) + rn;
+                                const std::vector<std::string> nm =
+                                    (sh >= 1 && sh <= 24) ? NewbieQuest::SkillSetOf((sh - 1) / 6 + 1,
+                                        (((sh - 1) % 6) < 3) ? 1 : 2) : std::vector<std::string>();
+                                if (!nm.empty()) detail += "[" + nm[0] + "]";
+                            }
+                            for (size_t i = 0; i < enemyPetShapes.size(); ++i) {
+                                const int sh = enemyPetShapes[i];
+                                const char* rn = (sh >= 1 && sh <= 24) ? kRaceName[(sh - 1) / 6] : "?";
+                                detail += " 召唤" + std::to_string(16 + (int)i) + "=" + std::to_string(sh) + rn;
+                            }
+                            Log("[BATTLE] A 键调试 外形/种族：%s\n", detail.c_str());
+                        }
+                    }
                 }
                 if (battleIsLeader) {
                     battleEnemies.clear();
                     battleEnemies = Anim::CreateBattleEnemies((int)shapes.size());
                     for (int i = 0; i < (int)shapes.size() && i < (int)battleEnemies.size(); ++i)
                         battleEnemies[i].charId = shapes[i];
+                    // A 键调试：敌方召唤兽 / 孩子的动画包，跟敌方本体一起分帧加载
+                    enemyPetActors.clear();
+                    enemyChildActors.clear();
+                    enemyPetCursor = enemyChildCursor = 0;
+                    if (battleDebugHero && !enemyPetShapes.empty()) {
+                        enemyPetActors = Anim::CreateBattleEnemies((int)enemyPetShapes.size(), enemyPetShapes[0]);
+                        for (size_t i = 0; i < enemyPetActors.size() && i < enemyPetShapes.size(); ++i)
+                            enemyPetActors[i].charId = enemyPetShapes[i];
+                        enemyChildActors = Anim::CreateBattleEnemies(5, 400);
+                        for (size_t i = 0; i < enemyChildActors.size(); ++i)
+                            enemyChildActors[i].charId = (i % 2 == 0) ? 400 : 420;   // 男 400 / 女 420
+                    }
                 }
             }
 
@@ -11941,6 +12094,11 @@ std::function<void()> openDivineFn;
                 if (se.sprite) se.sprite->ReleaseBattleActions();
             for (auto& ce : childActors)
                 if (ce.sprite) ce.sprite->ReleaseBattleActions();
+            // A 键调试编队额外加载的敌方召唤兽 / 孩子，同样在退出战斗释放
+            for (auto& pe : enemyPetActors)
+                if (pe.sprite) pe.sprite->ReleaseBattleActions();
+            for (auto& ec : enemyChildActors)
+                if (ec.sprite) ec.sprite->ReleaseBattleActions();
             hero->ReleaseBattleActions();
             // 退出战斗回到地图：乘骑状态还在就把 5xxx 坐骑外形换回来（lua 战斗结束地图外形不变）
             if (heroMountSeat > 0)
@@ -11953,7 +12111,16 @@ std::function<void()> openDivineFn;
             // 退出战斗就清空，避免 BATTLE OVER 后显存继续挂着上一场的 Guard/动作纹理。
             battleEnemies.clear();
             summonActors.clear();
+            enemyPetActors.clear();
+            enemyChildActors.clear();
+            enemyPetShapes.clear();
             tRelease = exitMs();
+            // ★ 退出战斗必须撤销战斗朝向：进战斗时 SetBattleDir8(HERO_BATTLE_DIR=左上) 把
+            //   HeroAnim 的 battleDir8 钉死了，而 DirFor() 只要 battleDir8>=0 就一直返回它。
+            //   之后地图上切动作（Play(Stand)/Play(Run)）都会拿"左上"覆盖地图朝向，
+            //   表现就是"走完一停，人物永远是战斗里的左上站姿"。复位成 -1 才回到 direction 口径。
+            hero->SetBattleDir8(-1);
+            hero->SetDirection(heroDir8);   // 按地图八方向把站姿摆回上次移动的方向
             hero->Play(HeroAnim::Action::Stand);
             Log("[BATTLE] 退出战斗\n");
             ChatBox::Get().AddBattle("#G战斗结束");
@@ -15701,8 +15868,11 @@ std::function<void()> openDivineFn;
             //   而旁边的伙伴是按 heroDir8 站住的，于是只有角色一个人的方向不对。
             //   （不加入伙伴时没有参照物，所以以前不容易发现。）
             auto HeroStand = [&]() {
-                if (hero->GetDirection() != heroDir8) hero->SetDirection(heroDir8);
+                // ★ 顺序很重要：先切动作、再写方向。
+                //   Play(Stand) 里 `CurrentWas()->SetDirection(DirFor(...))` 会重新设方向，
+                //   若 battleDir8 还是有效的（刚退出战斗没复位），这里先 SetDirection 也会被它覆盖。
                 hero->Play(HeroAnim::Action::Stand);
+                if (hero->GetDirection() != heroDir8) hero->SetDirection(heroDir8);
             };
 
             // ==================== 跟随同机队友（组队跟随队长）====================
@@ -16146,7 +16316,30 @@ std::function<void()> openDivineFn;
                     npc.worldX = px / 20.0f;
                     npc.worldY = py / 20.0f;
 
-                    // 朝向用模型给的稳定切线 + "在走"的余温，避免小位移把朝向甩来甩去（Run/Stand 互闪）
+                    // ---- 并队卡死兜底：位置不动、却一直在播跑步（被墙/目标不可达时最典型）----
+                    //   lua 口径：掉队的队友直接瞬移归位。这里"3.5 秒没能明显靠近队形点"就归位，
+                    //   免得最后那一节永远卡在屏幕边缘原地跑。
+                    if (strcmp(mode, "并队") == 0)
+                    {
+                        const float dq = sqrtf((qx - px) * (qx - px) + (qy - py) * (qy - py));
+                        const Uint32 nowMs = SDL_GetTicks();
+                        if (npc.followStallAt == 0 || dq < npc.followStallDist - 40.0f || dq < 120.0f)
+                        {
+                            npc.followStallAt   = nowMs;
+                            npc.followStallDist = dq;
+                        }
+                        else if (nowMs - npc.followStallAt > 3500)
+                        {
+                            Log("[TEAM] 节%d 并队卡死 距队形点%.0fpx 超过3.5s → 瞬移归位\n",
+                                npc.teamSlot, dq);
+                            npc.worldX = qx / 20.0f;
+                            npc.worldY = qy / 20.0f;
+                            npc.path.clear(); npc.pathIdx = 0;
+                            npc.followStallAt = 0; npc.followStallDist = 0.0f;
+                            continue;
+                        }
+                    }
+                    else { npc.followStallAt = 0; npc.followStallDist = 0.0f; }
                     if (dmoving && (ddx != 0.0f || ddy != 0.0f))
                     {
                         npc.sprite->SetDirection(GetDirection(ddx, ddy, npc.sprite->GetDirectionCount()));
@@ -16203,7 +16396,10 @@ std::function<void()> openDivineFn;
                     if (n.freeTeamLeader) fLead = &n;
                     else if (n.freeTeamSlot > 0) ++fMembers;
                 }
-                if (fLead && fMembers > 0 && fLead->loaded)
+                // ★ 不看 fLead->loaded：loaded 只是"贴图/动画是否已加载"的视觉状态。
+                //   以前队长一走出 800px 就被 ReleaseVisual → 本块整段不跑，队员位置全冻住，
+                //   留在屏幕边缘的那一节就一直原地跑（见上面释放循环的说明）。
+                if (fLead && fMembers > 0)
                 {
                     // 测试钩子：GDXY2_FTEAMFOLLOW=1 → 等价于"用鼠标点了自走队伍的队长"
                     //   （英雄接到队尾当第 5 节，队伍继续自由行走），用于无人值守跑测这条路径
@@ -16277,6 +16473,29 @@ std::function<void()> openDivineFn;
                         else { n.path.clear(); n.pathIdx = 0; }
 
                         n.worldX = px / 20.0f; n.worldY = py / 20.0f;
+
+                        // ---- 并队卡死兜底（同英雄队）：3.5 秒没能明显靠近队形点就瞬移归位 ----
+                        if (strcmp(mode, "并队") == 0)
+                        {
+                            const float dq = sqrtf((qx - px) * (qx - px) + (qy - py) * (qy - py));
+                            const Uint32 nowMs = SDL_GetTicks();
+                            if (n.followStallAt == 0 || dq < n.followStallDist - 40.0f || dq < 120.0f)
+                            {
+                                n.followStallAt   = nowMs;
+                                n.followStallDist = dq;
+                            }
+                            else if (nowMs - n.followStallAt > 3500)
+                            {
+                                Log("[FTEAM] 节%d 并队卡死 距队形点%.0fpx 超过3.5s → 瞬移归位\n",
+                                    n.freeTeamSlot, dq);
+                                n.worldX = qx / 20.0f; n.worldY = qy / 20.0f;
+                                n.path.clear(); n.pathIdx = 0;
+                                n.followStallAt = 0; n.followStallDist = 0.0f;
+                                continue;
+                            }
+                        }
+                        else { n.followStallAt = 0; n.followStallDist = 0.0f; }
+
                         // 朝向 = 折线切线（稳定），走动判定带 0.15s 余温 —— 队员不再朝左朝右狂闪
                         if (dmoving && (ddx != 0.0f || ddy != 0.0f))
                         {
@@ -17087,7 +17306,10 @@ std::function<void()> openDivineFn;
                     const bool childReady  = summonReady ? Anim::LoadBattleEnemiesStep(renderer, childActors, childCursor) : false;
                     const bool partnerReady = childReady ? Anim::LoadBattleEnemiesStep(renderer, partnerActors, partnerCursor) : false;
                     const bool mateReady   = partnerReady ? Anim::LoadBattleEnemiesStep(renderer, mateActors, mateCursor) : false;
-                    if (!rosterPending && heroReady && enemyReady && summonReady && childReady && partnerReady && mateReady) {
+                    // A 键调试编队：敌方召唤兽 / 孩子的动画（数组为空时立刻返回 true）
+                    const bool ePetReady   = mateReady   ? Anim::LoadBattleEnemiesStep(renderer, enemyPetActors, enemyPetCursor) : false;
+                    const bool eChildReady = ePetReady   ? Anim::LoadBattleEnemiesStep(renderer, enemyChildActors, enemyChildCursor) : false;
+                    if (!rosterPending && heroReady && enemyReady && summonReady && childReady && partnerReady && mateReady && ePetReady && eChildReady) {
                         battleLoad = BattleLoadState::Ready;
                         hero->Play(HeroAnim::Action::Guard);
                         hero->CurrentWas()->SetLoop(true);
@@ -17496,10 +17718,129 @@ std::function<void()> openDivineFn;
                             } else {
                                 eu.level = 10; eu.maxHp = eu.hp = 180; eu.maxMp = eu.mp = 100;
                                 eu.atk = 60; eu.speed = 80 + (be.charId % 10); eu.resist.defense = 20;
+                                if (battleDebugHero) {
+                                    // A 键调试：本体是「假人模型」（没有怪物模板），给一档够站住的演示属性，
+                                    //   否则 10 级 180 血一回合就倒，站位还没看清就全灭了。
+                                    eu.name  = "假人" + std::to_string(epos - 10);
+                                    eu.level = 100;
+                                    eu.maxHp = eu.hp = 6000;
+                                    eu.maxMp = eu.mp = 200000;   // 法术要耗法：给足，方便看技能特效
+                                    eu.atk   = 300;
+                                    eu.speed = 120 + (be.charId % 20);
+                                    // 技能：按「外形所属种族」取师门技能（人/魔/仙/鬼 各不相同），
+                                    //   万寿山怪组的技能池只在该族表缺失时兜底。
+                                    {
+                                        std::vector<int> sk = dbgSkillsOfShape(be.charId);
+                                        if (sk.empty()) sk = dbgSkillPool;
+                                        if (!sk.empty()) {
+                                            const size_t n = sk.size();
+                                            eu.skills.push_back(sk[(size_t)(epos - 11) % n]);
+                                            if (n > 3)
+                                                eu.skills.push_back(sk[((size_t)(epos - 11) + 3) % n]);
+                                            eu.castChance = 60;   // 0=只物理 / -1=50:50 / >0=百分比
+                                            eu.prof = 0.0;
+                                        }
+                                    }
+                                }
                             }
                             actionPlayer.Bind(epos, be.sprite.get());
+                            // 显式播待战循环（A 键调试的假人本体；正式战斗这段之外的单位行为不变）
+                            be.sprite->Play(HeroAnim::Action::Guard);
+                            be.sprite->CurrentWas()->SetLoop(true);
+                            be.sprite->CurrentWas()->Restart();
                             ++epos;
                         }
+                        }
+
+                        // ---- A 键调试编队：敌方 11..15 各带 1 召唤兽（16..20）+ 1 孩子（26..30）----
+                        //   只为移动端「站位微调」凑满 30 格；正式战斗 battleDebugHero=false，整段不执行。
+                        //   孩子 isChild=true：不出手、不可被选中，只作为站位参照（与 lua 21..25 同规则）。
+                        if (battleDebugHero && !enemyPetActors.empty()) {
+                            for (int ei = 0; ei < (int)enemyPetActors.size() && ei < 5; ++ei) {
+                                const int ownerPos = 11 + ei;
+                                const int petPos   = 16 + ei;
+                                if (!battleField.At(ownerPos) || battleField.At(petPos)) continue;
+                                BattleEnemy& pe = enemyPetActors[ei];
+                                if (!pe.loaded || !pe.sprite) continue;
+                                const SummonTpl* st = SummonByShape(pe.charId);
+                                Unit& pu = battleField.AddUnit(petPos, true,
+                                    st ? st->name : ("召唤兽" + std::to_string(ei + 1)));
+                                if (st) BuildSummonUnit(st, 100, 0, 10000.0, 0, 0, 0, 0, pu);
+                                else { pu.level = 100; pu.maxHp = pu.hp = 3000; pu.maxMp = pu.mp = 200000;
+                                       pu.atk = 500; pu.speed = 200; pu.shape = pe.charId; }
+                                // ★ 标成召唤兽（isSummon），不要标 isPartnerPet：
+                                //   DoMenu 里 isPartnerPet 是"伙伴自带的召唤兽"，那条分支无条件物理、
+                                //   永远不放法术；而 isSummon + enemy=true 会走怪物 AI（按 castChance 掷骰放技能）。
+                                //   召唤菜单/召还只查 !enemy 的 isSummon，敌方不会被误收进玩家召唤列表。
+                                pu.isSummon       = true;
+                                pu.partnerOwnerPos = ownerPos;
+                                pu.shape          = pe.charId;
+                                // 召唤兽也按自己外形的种族取技能（外形是人物造型，种族跟着外形走）
+                                {
+                                    std::vector<int> sk = dbgSkillsOfShape(pe.charId);
+                                    if (sk.empty()) sk = dbgSkillPool;
+                                    if (!sk.empty()) {
+                                        const size_t n = sk.size();
+                                        pu.skills.push_back(sk[(size_t)(ei + 2) % n]);
+                                        if (n > 4) pu.skills.push_back(sk[(size_t)(ei + 7) % n]);
+                                        pu.castChance = 60;
+                                        pu.prof = 0.0;
+                                    }
+                                }
+                                actionPlayer.Bind(petPos, pe.sprite.get());
+                                // ★ 显式播待战循环（与敌方本体/我方召唤兽同口径）。
+                                //   Bind 只设战斗朝向；不显式 Play+SetLoop 的话，有些外形会停在
+                                //   InitBattleLite 的初始帧上不动（看着就是"静态"）。
+                                pe.sprite->Play(HeroAnim::Action::Guard);
+                                pe.sprite->CurrentWas()->SetLoop(true);
+                                pe.sprite->CurrentWas()->Restart();
+                                Log("[BATTLE] A 键调试 敌方召唤 pos%d（主人 pos%d）%s 外形%d\n",
+                                    petPos, ownerPos, pu.name.c_str(), pe.charId);
+                            }
+                            for (int ei = 0; ei < (int)enemyChildActors.size() && ei < 5; ++ei) {
+                                const int ownerPos = 11 + ei;
+                                const int childPos = 26 + ei;
+                                if (!battleField.At(ownerPos) || battleField.At(childPos)) continue;
+                                BattleEnemy& cea = enemyChildActors[ei];
+                                if (!cea.loaded || !cea.sprite) continue;
+                                Unit& cu = battleField.AddUnit(childPos, true, "孩子");
+                                cu.level = 1;
+                                cu.maxHp = cu.hp = 1;      // lua 孩子对象没有气血，不入伤害结算
+                                cu.maxMp = cu.mp = 0;
+                                cu.atk = 0;
+                                cu.speed = 99999;
+                                cu.shape = cea.charId;
+                                cu.isChild = true;
+                                cu.childOwnerPos = ownerPos;
+                                // 孩子"效果"：天资（回合开始喊话 + 回合结束给主人上护盾/格挡/加速）。
+                                //   孩子本身恒不出手（服务端 对象.lua:779-785），效果全走天资这一路。
+                                //   评价/亲密/孝心给高分，让 SkillChance 掷骰基本必中，测试时每回合都能看到。
+                                {
+                                    static const char* kDbgTalents[5][2] = {
+                                        { "火系吸收",  "金刚护体" },
+                                        { "雷系吸收",  "龙腾" },
+                                        { "风系吸收",  "铁布衫" },
+                                        { "水系吸收",  "清心咒" },
+                                        { "鬼火吸收",  "先发制人" },
+                                    };
+                                    const int ti = ei % 5;
+                                    cu.childTalent[0] = kDbgTalents[ti][0];
+                                    cu.childTalent[1] = kDbgTalents[ti][1];
+                                    // 天资触发是掷骰的：SkillChance = rating*(0.4+8e-4*(亲密+孝心))*0.01，
+                                    //   这里给 800 / 3000 / 3000 → k≈42，即 40% 上下，属正常随机档
+                                    //   （原来 8000/10000/10000 → k≈1312，等于每回合必中）。
+                                    cu.childRating   = 800;     // 评价
+                                    cu.childIntimacy = 3000;    // 亲密
+                                    cu.childXiaoxin  = 3000;    // 孝心
+                                }
+                                actionPlayer.Bind(childPos, cea.sprite.get());
+                                // ★ 孩子模型同样要显式播待战循环，否则停在初始帧 = 站在那一动不动
+                                cea.sprite->Play(HeroAnim::Action::Guard);
+                                cea.sprite->CurrentWas()->SetLoop(true);
+                                cea.sprite->CurrentWas()->Restart();
+                                Log("[BATTLE] A 键调试 敌方孩子 pos%d（主人 pos%d）外形%d\n",
+                                    childPos, ownerPos, cea.charId);
+                            }
                         }
 
                         // 背包：服务端从存档读，这里开局发一份演示库存
@@ -18928,6 +19269,15 @@ std::function<void()> openDivineFn;
                 for (auto& ma : mateActors)
                     if (ma.loaded && ma.sprite)
                         ma.sprite->Update();
+                // ★ A 键调试编队新增的敌方召唤兽（16..20）/ 孩子（26..30）也必须在这里推进。
+                //   它们不在这段"全场景唯一推进入口"里时，Was 永远停在第 0 帧 ——
+                //   对象能画出来、但动作完全是静态的（就是"新增的模型不会动"）。
+                for (auto& pe : enemyPetActors)
+                    if (pe.loaded && pe.sprite)
+                        pe.sprite->Update();
+                for (auto& ec : enemyChildActors)
+                    if (ec.loaded && ec.sprite)
+                        ec.sprite->Update();
             }
 
             // NPC 资源按距离懒加载，但每帧只加载最近的一只。
@@ -18946,6 +19296,13 @@ std::function<void()> openDivineFn;
             {
                 if (npc.remotePlayer) continue;   // 远端真人由网络驱动，不做距离卸载
                 if (npc.type == NpcType::Stealth) continue;   // 隐身 NPC 贴图常驻（否则整点显形判定跑不到）
+                // ★ 队伍相关假人也不按视野卸载：自走队队长/队员、英雄队队员、伙伴跟随体。
+                //   原因：UpdateNpc 只在 loaded && sprite 时才跑，而自走队伍的驱动块还要求
+                //   「队长已加载」。队长一走出 800px 就被 ReleaseVisual（loaded=false）→ 整队位置
+                //   当场冻结；最后一个仍留在屏幕边缘的队员就"原地跑、永远不消失"（正是这个 bug）。
+                //   让他们常驻：位置在视野外继续由组队逻辑推进，走到远处自然就看不见了。
+                if (npc.freeTeamLeader || npc.freeTeamSlot > 0 || npc.teamSlot > 0 ||
+                    npc.partnerFollower || (&npc == simPlayer)) continue;
                 if (!npc.loaded) continue;
                 float dx = npc.worldX * 20.0f - heroWorldX;
                 float dy = npc.worldY * 20.0f - heroWorldY;
@@ -20830,6 +21187,9 @@ int main(int argc,char* argv[])
     }
     bool debugSkipLogin = DEBUG_SKIP_LOGIN;
     if (const char* sl = getenv("GDXY2_SKIPLOGIN")) debugSkipLogin = (atoi(sl) != 0);
+    // 自检：GDXY2_FAKEMOBILE=1 让 PC 开发版按移动端口径跑（系统窗隐藏分辨率三档、
+    //   边距调节/退出游戏换到那一行；道具格子点一下只选中不拿起），不装机也能核对排版。
+    if (const char* fm = getenv("GDXY2_FAKEMOBILE")) if (atoi(fm) != 0) ui::SetMobileUI(true);
     int wantRoleOrdinal = 1;
     for (int i = 1; i < argc; ++i)
     {

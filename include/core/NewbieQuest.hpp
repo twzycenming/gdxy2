@@ -19,6 +19,7 @@
 // ============================================================================
 
 #include <string>
+#include <vector>
 
 struct RoleInfo;
 
@@ -74,4 +75,10 @@ namespace NewbieQuest
     std::string DetailText(long long roleId);
     // 当前步骤别名（lua 任务.别名，任务窗显示名）
     std::string AliasOf(long long roleId);
+
+    // 师门技能名表（lua 任务:被动学习技能(玩家,n) 的 _一法 口径）：
+    //   race 1 人 / 2 魔 / 3 仙 / 4 鬼，sex 1 男 / 2 女。
+    //   战斗里给"假人"按外形所属种族挑技能用（人混冰睡 / 魔震慑加攻 / 仙雷火水风 / 鬼遗忘三尸）。
+    //   没有这张表时返回空表。
+    std::vector<std::string> SkillSetOf(int race, int sex);
 }

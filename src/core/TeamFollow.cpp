@@ -200,7 +200,11 @@ bool Follower::Update(const Trail& trail, float headX, float headY, bool leaderM
             }
         }
         outDirX = dirX; outDirY = dirY;
-        if (leaderMoving || (mx * mx + my * my) > 0.25f || (dX != 0.0f || dY != 0.0f))
+        // ★ 不能用 leaderMoving 单独判"在走"：队长在走、而本节已经站到自己的队形位置
+        //   （arc > target 的"站住"分支）时，本节位置一帧都不动，以前这里照样刷新余温，
+        //   于是人物站着却一直播跑步动作（实测就是"卡在屏幕边缘原地跑"）。
+        //   只有本帧真的有位移、或采到了朝向，才算在走。
+        if ((mx * mx + my * my) > 0.25f || (dX != 0.0f || dY != 0.0f))
             runHold = 0.15f;
         else
         {

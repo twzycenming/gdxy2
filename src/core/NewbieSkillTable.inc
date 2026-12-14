@@ -41,3 +41,12 @@ static const char* const* NewbieSkillSetOf(int key)
         if (kNewbieSkillKeys[i] == key) return kNewbieSkillSets[i].data();
     return 0;
 }
+
+// 带长度的版本：NewbieSkillSetOf 返回的数组没有 nullptr 终止符（表长固定 15），
+//   需要按长度遍历的地方（例如按种族挑战斗技能）用这个。
+static const std::vector<const char*>* NewbieSkillSetVecOf(int key)
+{
+    for (int i = 0; i < kNewbieSkillSetCount; ++i)
+        if (kNewbieSkillKeys[i] == key) return &kNewbieSkillSets[i];
+    return 0;
+}

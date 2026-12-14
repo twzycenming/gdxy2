@@ -88,6 +88,10 @@ struct NpcInfo {
     //   >0 时 UpdateNpc 不跑自己的游荡 AI，位置由跟随逻辑（共享折线 + 弧长落后）驱动
     int      teamSlot = 0;
     unsigned teamJoinAt = 0;         // 并队寻路的上次重算时刻（节流，避免每帧 A*）
+    // 并队"卡死"兜底：被墙/目标不可达挡住时，位置会一直不动却还在播跑步。
+    //   记录上次「明显靠近队形点」的时刻与距离，超过阈值就瞬移归位（lua 口径：掉队队友直接归位）。
+    unsigned followStallAt   = 0;
+    float    followStallDist = 0.0f;
     TeamFollow::Follower followSlot; // 本节在共享折线上的进度（teamSlot>0 时由跟随逻辑驱动）
 
     // ---- 自走队伍（不进队伍、自己成队的假人）：1208 演示用 ----

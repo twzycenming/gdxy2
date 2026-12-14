@@ -106,18 +106,66 @@ SDL_Point LerpPoint(const SDL_Point& a, const SDL_Point& b, float t)
 SDL_Texture* CreateMapSnapshot(SDL_Renderer* renderer, int w, int h,
                                std::function<void()> renderFunc)
 {
-    SDL_Texture* tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888,
+    // 过场特效用：把"切图前的画面"烤进一张离屏纹理。
+    //   安卓/iOS 都是在固定画布（canvas）里画，调用时渲染目标 = 画布纹理，
+    //   所以下面必须"存旧目标 → 切到快照 → 画 → 还回去"，漏一步整帧就画到后缓冲上。
+    //   格式跟固定画布对齐用 ARGB8888（FixedCanvas 用的就是它，真机上确认能当渲染目标）。
+    SDL_Texture* tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
                                          SDL_TEXTUREACCESS_TARGET, w, h);
     if (!tex)
+    {
+        // 打出来：真机上如果这张离屏纹理建不出来，过场就会"完全没效果"（静默失败）
+        fprintf(stderr, "[SNAP] 建 %dx%d 离屏纹理失败：%s\n", w, h, SDL_GetError());
+        Log("[SNAP] 建 %dx%d 离屏纹理失败：%s\n", w, h, SDL_GetError());
         return nullptr;
+    }
     SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
     // 记住调用前的渲染目标（安卓固定画布模式下它不是 nullptr），画完要还回去，
     // 否则这一帧剩下的内容会画到后缓冲上，绕开 800x600 画布。
     SDL_Texture* prevTarget = SDL_GetRenderTarget(renderer);
-    SDL_SetRenderTarget(renderer, tex);
+    if (SDL_SetRenderTarget(renderer, tex) != 0 || SDL_GetRenderTarget(renderer) != tex)
+    {
+        // 切不到离屏纹理：这一刀画到画布上会把当前画面弄脏，所以直接放弃本帧快照
+        Log("[SNAP] 设离屏渲染目标失败（不做过场）：%s\n", SDL_GetError());
+        SDL_SetRenderTarget(renderer, prevTarget);
+        SDL_DestroyTexture(tex);
+        return nullptr;
+    }
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
     renderFunc();
+
+    //------------------------------------------------------------------
+    // 把快照的 alpha 补成 255（只补 alpha，不动 RGB）。
+    //   地图块是 RGB24 纹理，真机 GLES2 采样出来的 alpha 是 0，画进 RGBA 目标后
+    //   地图块那块 alpha 全是 0；快照再按 BLEND 画到画布上 → 地图块整片透明，
+    //   只剩 NPC 精灵 —— 真机现象就是"过场里只有 NPC 在动，没有地图块"。
+    //   做法：ADD 混合下填一层 (0,0,0,255)：RGB 加 0 不变，alpha 加 255 直接顶满。
+    //   （PC 的 DX/GL 后端 RGB24 的 alpha 本来就是 255，这一步在那边是空转。）
+    //------------------------------------------------------------------
+    {
+        SDL_BlendMode oldBlend = SDL_BLENDMODE_NONE;
+        SDL_GetRenderDrawBlendMode(renderer, &oldBlend);
+        Uint8 or_ = 0, og = 0, ob = 0, oa = 0;
+        SDL_GetRenderDrawColor(renderer, &or_, &og, &ob, &oa);
+
+        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_ADD);
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        const SDL_Rect full = { 0, 0, w, h };
+        SDL_RenderFillRect(renderer, &full);
+
+        SDL_SetRenderDrawBlendMode(renderer, oldBlend);
+        SDL_SetRenderDrawColor(renderer, or_, og, ob, oa);
+    }
+
+    // 自检：确认快照里真的有内容（全黑就是"切图前画面没画进去"，过场会变成黑屏而不是特效）
+    if (getenv("GDXY2_SNAPCHECK2"))
+    {
+        Uint32 px = 0;
+        const SDL_Rect one = { w / 2, h / 2, 1, 1 };
+        if (SDL_RenderReadPixels(renderer, &one, SDL_PIXELFORMAT_ARGB8888, &px, 4) == 0)
+            Log("[SNAP] 快照 %dx%d 中心 ARGB=%08X\n", w, h, (unsigned)px);
+    }
     SDL_SetRenderTarget(renderer, prevTarget);
     return tex;
 }

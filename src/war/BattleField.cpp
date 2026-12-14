@@ -2314,6 +2314,9 @@ bool BattleField::ShadowAlive(bool enemy) const
     for (size_t i = 0; i < units_.size(); ++i) {
         const Unit& u = units_[i];
         if (u.enemy != enemy) continue;
+        // 孩子（21..25 / 26..30）不入 遍历我方/遍历敌方（服务端 对象.lua），
+        //   因此也不参与"一方还有没有人站着"的判定——否则 1 血占位会一直挡住胜负。
+        if (u.isChild) continue;
         if (!u.alive || u.vanish) continue;
         const double hp = (i < shadowHp_.size()) ? shadowHp_[i] : u.hp;
         if (hp > 0) return true;
