@@ -99,6 +99,7 @@ struct NpcInfo {
     //   UpdateNpc 不跑游荡，位置由本队共享折线 + 弧长落后驱动（和英雄跟随同一套模型，互不干扰）
     int  freeTeamId     = 0;         // 队伍编号（0=不属于自走队伍）
     bool freeTeamLeader = false;     // 本只是这支自走队伍的队长
+    bool freeTeamFormed = false;     // 队长专用：队员是否已全部走到各自站位（false 时队长原地等）
     int  freeTeamSlot   = 0;         // 队员在队伍里的第几节（1..4）
     TeamFollow::Follower freeFollow; // 本节在自走队伍折线上的进度
 

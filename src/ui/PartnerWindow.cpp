@@ -83,13 +83,14 @@ void PartnerWindow::ClearFighting()
 }
 
 // 自检用：等价于点一次「参战」按钮（不改窗口选中态，只切参战标记）
+//   自检要能不看队长状态直接置参战，所以跳过「必须先当队长」的前置检查
 void PartnerWindow::DebugToggleFight(int index)
 {
-    ToggleFight(index);
+    ToggleFight(index, true);
 }
 
 // lua: 参战按钮 左键弹起 —— 对当前选中伙伴在「参战/休息」之间切换
-void PartnerWindow::ToggleFight(int index)
+void PartnerWindow::ToggleFight(int index, bool skipLeaderCheck)
 {
     if (index < 0 || index >= (int)entries_.size()) return;
     Entry& e = entries_[index];
@@ -98,10 +99,19 @@ void PartnerWindow::ToggleFight(int index)
         e.fighting = false;
         Log("[PARTNER] 伙伴 %d %s → 休息（踢出机器人）\n", index, e.name);
     } else {
+        // ---- 前置：自己必须是队长（lua 招募机器人只对队长生效）----
+        if (!skipLeaderCheck && leaderCheck_ && !leaderCheck_()) {
+            Log("[PARTNER] 参战被拒：角色当前不是队长（不是组建者），提示改用 ALT+T 建队\n");
+            if (OnTip)
+                OnTip("#R请先把自己设为队长#W：#Y按 ALT+T#W（组队快捷键）再 #Y点一下自己#W 创建队伍，"
+                      "头顶出现队长标志后，伙伴才能参战。");
+            return;
+        }
         if (FightingCount() >= kMaxFighting) {
             // lua 机器人.lua: 取队伍人数() >= 5 → "您好,您的队伍人数已满"
             Log("[PARTNER] 队伍已满（最多 5 人 = 主角 + %d 伙伴），%s 不参战\n",
                 kMaxFighting, e.name);
+            if (OnTip) OnTip("#R您的队伍人数已满#W（主角 + 4 名伙伴）。");
             return;
         }
         e.fighting = true;

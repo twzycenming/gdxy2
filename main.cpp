@@ -1504,14 +1504,18 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
         //   lua 口径见 界面_伙伴.lua 参战按钮 / 对象\基类\控制.lua:更新 的 队伍 段
         TeamFollow::Trail heroLeadTrail;
         // 队形间距（落后量）：lua 的 Lorder × g_MulHeroMoveTime 换算出的弧长，一人一节固定一段。
-        //   原版队形约 2~3 格（40~60px），这里取 3.6 格，队长跑起来时不会踩到英雄身上
-        float followTrailLag = 72.0f;
+        //   ★ 2026-12-14：与「伙伴系统组队跟随」统一成同一组数字（伙伴那边一直用 48 / 34）。
+        //     原来这里是 72 / 56，同一队 5 个人（1 队长 + 4 节）看着比伙伴队伍散得多。
+        //     三个跟随来源（点假人组队 / 自走队伍 / 伙伴）现在共用下面这两个常量，改一处三处同步。
+        const float kFollowSlotLag    = 48.0f;   // 每节满额落后量（px）＝ 2.4 格
+        const float kFollowSlotLagMin = 34.0f;   // 队长停下收拢时的下限（px）＝ 1.7 格
+        float followTrailLag = kFollowSlotLag;
         // 英雄这一节用几倍的节距：点普通假人 = 1（英雄就在队长身后一节）；
         //   点"自走队伍"的队长 = 5（前面还有 1~4 节，英雄接在队尾，不和队员抢同一个座位）
         float heroLagSlots = 1.0f;
         // 收拢下限（每节）：队长停下时队形可以收，但每节至少还得留这么多，否则全队叠在队长身上
-        //   2.8 格 ≈ 56px，比人物贴图（约 40~45px 宽）宽一档：收到这里就停 —— 间距缩、人不重叠
-        float followTrailLagMin = 56.0f;
+        //   34px 比人物贴图（约 40~45px 宽）略窄一档 —— 和伙伴队伍实测的观感一致
+        float followTrailLagMin = kFollowSlotLagMin;
         Uint32 simSeekAt = 0;// 模拟玩家"下次可以去找传送圈"的时刻（先在本地逛 1 分钟）
         NpcInfo* simPlayer = nullptr;   // 当前被英雄跟随的模拟玩家（点谁就跟谁，提前声明：UpdateNpc 里要用）
         auto StartHeroMove = [&](float px, float py) {
@@ -5087,14 +5091,12 @@ std::function<void()> openDivineFn;
         bool heroInTeam = false;                       // lua __rol.是否组队
         std::unique_ptr<Was> heroLeaderFx;             // 头顶常驻动画（只造一条，反复播）
         int  heroLeaderAnchorY = 60;                   // 建队那一刻取的角色高度（头顶相对脚底）
-        auto StartHeroLeaderFx = [&]() -> bool
+        // 假人队长（自走队伍队长）头顶用的同一套 addon/leader：单独一条实例，
+        //   和主角那条互不影响（各自推进帧，各自 SetFrame 复位）。
+        std::unique_ptr<Was> npcLeaderFx;
+        // 载入 addon/leader（tca/tcp）：主角与假人队长共用这一份加载逻辑
+        auto MakeLeaderFx = [&]() -> std::unique_ptr<Was>
         {
-            if (heroLeaderFx)
-            {
-                heroLeaderFx->SetFrame(0);
-                heroLeaderFx->Play();
-                return true;
-            }
             char rel[128] = {0};
             std::vector<uint8_t> buf;
             bool ok = false;
@@ -5118,13 +5120,13 @@ std::function<void()> openDivineFn;
             if (!ok)
             {
                 Log("[TEAM] 缺队长特效 addon/leader.tca/.tcp（解包目录与 WDF 都没有）\n");
-                return false;
+                return nullptr;
             }
             std::unique_ptr<Was> w(new Was());
             if (!w->LoadFromMemory(renderer, buf.data(), (int)buf.size()))
             {
                 Log("[TEAM] 队长特效解码失败 addon/leader\n");
-                return false;
+                return nullptr;
             }
             w->SetTag(rel);
             w->SetFrameTime(AnimRate::kAddon);   // lua 置帧率(1/20)
@@ -5132,8 +5134,18 @@ std::function<void()> openDivineFn;
             w->SetIgnoreTransform(true);         // 和主角同口径
             w->Play();
             Log("[TEAM] 队长特效就绪 %s（%d 帧，循环 20fps）\n", rel, w->GetTotalFrames());
-            heroLeaderFx = std::move(w);
-            return true;
+            return w;
+        };
+        auto StartHeroLeaderFx = [&]() -> bool
+        {
+            if (heroLeaderFx)
+            {
+                heroLeaderFx->SetFrame(0);
+                heroLeaderFx->Play();
+                return true;
+            }
+            heroLeaderFx = MakeLeaderFx();
+            return heroLeaderFx != nullptr;
         };
         // lua 窗口层:创建队伍() 成功后的那段（界面_队伍.lua:106-112）：
         //   鼠标层:正常形状() → 置队长(true) → 提示窗口('#Y组队成功，你现在是队长了。')
@@ -5365,15 +5377,18 @@ std::function<void()> openDivineFn;
                 }
             }
             for (int i = 0; i < 5; ++i) {
-                // 队员排在队长左侧，每节隔 3 格，遇到墙就往下错 2 格
+                // 队员直接生在队长的正后方"正确站位"上：每人一节，间距 = followTrailLag（48px，
+                //   和伙伴跟随同一档）。这样队伍一出生队形就是对的，移动时不用再补位（不会瞬移）。
+                //   该格不可走就整体下错 2 格（40px）。
                 int cx = lx, cy = ly;
+                float px0 = (float)(lx * 20), py0 = (float)(ly * 20);
                 if (i > 0) {
-                    bool placed = false;
-                    for (int k = i * 3; k <= i * 3 + 12 && !placed; ++k) {
-                        if (walkableTile(lx - k, ly))      { cx = lx - k; cy = ly;     placed = true; }
-                        else if (walkableTile(lx - k, ly + 2)) { cx = lx - k; cy = ly + 2; placed = true; }
-                    }
-                    if (!placed) { cx = lx - i * 2; cy = ly; }
+                    px0 = (float)(lx * 20) - (float)i * followTrailLag;
+                    const int tx = (int)std::floor(px0 / 20.0f);
+                    const int ty = (int)std::floor(py0 / 20.0f);
+                    if (!walkableTile(tx, ty) && walkableTile(tx, ty + 2)) py0 += 40.0f;
+                    cx = (int)std::lround(px0 / 20.0f);
+                    cy = (int)std::lround(py0 / 20.0f);
                 }
                 NpcInfo npc;
                 npc.id = shapes[(size_t)i % shapes.size()];
@@ -5387,7 +5402,8 @@ std::function<void()> openDivineFn;
                 npc.wanderRadius = 2600.0f;                 // 走远一点：一程 1000~2600px
                 npc.freeTeamId = 1;
                 if (i == 0) npc.freeTeamLeader = true; else npc.freeTeamSlot = i;
-                npc.worldX = (float)cx; npc.worldY = (float)cy;
+                npc.worldX = (i > 0) ? (px0 / 20.0f) : (float)cx;
+                npc.worldY = (i > 0) ? (py0 / 20.0f) : (float)cy;
                 npc.homeX = npc.spawnX = npc.worldX * 20.0f;
                 npc.homeY = npc.spawnY = npc.worldY * 20.0f;
                 npc.path.clear(); npc.pathIdx = 0;
@@ -5742,6 +5758,13 @@ std::function<void()> openDivineFn;
         worldMapWindow.SetScreenSize(SCREEN_W, SCREEN_H);
         partnerWindow.Init(renderer);
         partnerWindow.SetScreenSize(SCREEN_W, SCREEN_H);
+        // 参战前置：lua 的招募机器人只有队长能生效（队员点参战是无效操作）。
+        //   角色不是队长时，窗口只弹提示、不改参战标记；提示统一走 窗口层:提示窗口 + 聊天黄字。
+        partnerWindow.SetLeaderCheck([&]() { return heroIsTeamLeader; });
+        partnerWindow.OnTip = [](const std::string& msg) {
+            NoticeWindow::Get().Add(msg);      // 中央提示窗（带音效）
+            ChatBox::Get().AddInfo(msg);       // 聊天栏留一条，方便回看
+        };
         // 伙伴「参战/休息」：lua 界面_伙伴.lua 参战按钮 → 角色_招募机器人 / 角色_踢出机器人
         //   ★ 服务端那一步本作没有 RPC，所以两件事都在本地做：
         //     ① 地图上生成/移除同外形的「跟随体」→ 伙伴成为队伍成员，跟在角色（队长）身后巡游；
@@ -7716,6 +7739,14 @@ std::function<void()> openDivineFn;
         {
             CreateHeroTeam();
             OpenTeamWindow();
+        }
+        // 自检：GDXY2_PARTNERFIGHT=<序号 1..15> 走「参战」按钮同一条路（含队长前置检查）。
+        //   不设 GDXY2_TEAMOPEN → 角色不是队长 → 应被拦下并弹提示；两个一起设 → 应正常参战。
+        if (const char* pf = std::getenv("GDXY2_PARTNERFIGHT"))
+        {
+            const int idx = atoi(pf) - 1;
+            Log("[PARTNER] 自检点参战 序号=%d 角色是队长=%d\n", idx + 1, heroIsTeamLeader ? 1 : 0);
+            partnerWindow.DebugClickFight(idx);
         }
         // ---- 宠物窗（lua 界面\窗口\界面\界面_宠物.lua）----
         //   lua 入口：窗口层:打开宠物() → __rpc:角色_打开宠物窗口()；数据源 = 「宠物」表 当前宠物
@@ -16316,9 +16347,10 @@ std::function<void()> openDivineFn;
                     npc.worldX = px / 20.0f;
                     npc.worldY = py / 20.0f;
 
-                    // ---- 并队卡死兜底：位置不动、却一直在播跑步（被墙/目标不可达时最典型）----
-                    //   lua 口径：掉队的队友直接瞬移归位。这里"3.5 秒没能明显靠近队形点"就归位，
-                    //   免得最后那一节永远卡在屏幕边缘原地跑。
+                    // ---- 并队卡死：位置不动、却一直在播跑步（被墙/目标不可达时最典型）----
+                    //   ★ 不再"瞬移归位"（用户要求：加入队伍的对象要自己走过去）。
+                    //     这里只做两件事：① 3.5 秒没靠近就立刻重算一次 A*（下面 400ms 的节流放宽）；
+                    //     ② 记录日志方便排查，位置仍然由寻路一点点挪过去。
                     if (strcmp(mode, "并队") == 0)
                     {
                         const float dq = sqrtf((qx - px) * (qx - px) + (qy - py) * (qy - py));
@@ -16330,13 +16362,10 @@ std::function<void()> openDivineFn;
                         }
                         else if (nowMs - npc.followStallAt > 3500)
                         {
-                            Log("[TEAM] 节%d 并队卡死 距队形点%.0fpx 超过3.5s → 瞬移归位\n",
+                            Log("[TEAM] 节%d 并队卡死 距队形点%.0fpx 超过3.5s → 重算 A*（不瞬移）\n",
                                 npc.teamSlot, dq);
-                            npc.worldX = qx / 20.0f;
-                            npc.worldY = qy / 20.0f;
-                            npc.path.clear(); npc.pathIdx = 0;
-                            npc.followStallAt = 0; npc.followStallDist = 0.0f;
-                            continue;
+                            StartNpcMove(npc, qx, qy);
+                            npc.followStallAt = nowMs;      // 下一个 3.5s 再重算
                         }
                     }
                     else { npc.followStallAt = 0; npc.followStallDist = 0.0f; }
@@ -16436,6 +16465,75 @@ std::function<void()> openDivineFn;
                         return LineClear(x0, y0, x1, y1);
                     };
 
+                    // ---- 站位阶段（组建期）----
+                    //   每个队员先在"队长身后第 n 节 × 48px"的站位上站好（A* 走过去，不瞬移），
+                    //   全部到位（容差 14px）之后队长才开始自由巡逻。
+                    //   以前不等，队长一生成就走，队员被跟随逻辑一次性补位（看着就是瞬移）。
+                    bool ftForming = false;
+                    float ftWorst = 0.0f;
+                    if (!fLead->freeTeamFormed)
+                    {
+                        static Uint32 ftFormStart = 0;
+                        if (ftFormStart == 0) ftFormStart = SDL_GetTicks();
+                        ftForming = true;
+                        bool allIn = true;
+                        for (auto& n : npcList) {
+                            if (n.freeTeamSlot <= 0 || n.freeTeamId != fLead->freeTeamId) continue;
+                            if (!n.loaded || !n.sprite) { allIn = false; ftWorst = 9999.0f; continue; }
+                            const float need = n.freeTeamSlot * followTrailLag;
+                            const float dx = n.worldX * 20.0f - fx;
+                            const float dy = n.worldY * 20.0f - fy;
+                            const float d  = sqrtf(dx * dx + dy * dy);
+                            const float off = std::fabs(d - need);
+                            if (off > 16.0f) { allIn = false; if (off > ftWorst) ftWorst = off; }
+                        }
+                        // 兜底：等了 18 秒还没齐（有人被墙困住）就放队长走，队员继续自己 A* 追，依旧不瞬移
+                        if (!allIn && SDL_GetTicks() - ftFormStart > 18000) {
+                            static bool warned = false;
+                            if (!warned) { warned = true; Log("[FTEAM] 站位等待超 18s，队长先走（队员继续自己寻路追）\n"); }
+                            ftForming = false; allIn = true;
+                        }
+                        if (allIn) {
+                            fLead->freeTeamFormed = true;   // 全员到位：以后不再拦队长
+                            ftForming = false;
+                            // 折线预铺：从现在到队长身后铺一条直线（5 节 + 余量）。
+                            //   这样队长一开始走，各节的目标弧长就正好落在它们此刻的站位上，
+                            //   不会先被"收拢到队长脚下"再散开（那一步看着也像瞬移）。
+                            {
+                                float bx = -1.0f, by = 0.0f;
+                                for (auto& m : npcList)
+                                    if (m.freeTeamId == fLead->freeTeamId && m.freeTeamSlot == 1) {
+                                        const float dx = m.worldX * 20.0f - fx, dy = m.worldY * 20.0f - fy;
+                                        const float d = sqrtf(dx * dx + dy * dy);
+                                        if (d > 1.0f) { bx = dx / d; by = dy / d; }
+                                        break;
+                                    }
+                                freeTeamTrail.Clear();
+                                const float seedLen = followTrailLag * 5.0f + 120.0f;
+                                for (float k = seedLen; k >= 0.0f; k -= 8.0f)
+                                    freeTeamTrail.Push(fx + bx * k, fy + by * k);
+                                for (auto& m : npcList)
+                                    if (m.freeTeamId == fLead->freeTeamId && m.freeTeamSlot > 0)
+                                        m.freeFollow.Reset();
+                                Log("[FTEAM] 全员站位完成，折线预铺 %.0fpx，队长开始自由巡逻\n", seedLen);
+                            }
+                        }
+                    }
+                    if (ftForming) {
+                        // 队长完全钉住（不接新目标、清路点、目标点设成脚下）
+                        fLead->wanderTimer = 1.0f;
+                        fLead->walking = false;
+                        fLead->path.clear(); fLead->pathIdx = 0;
+                        fLead->targetX = fLead->worldX * 20.0f;
+                        fLead->targetY = fLead->worldY * 20.0f;
+                        if (fLead->sprite) fLead->sprite->Play(HeroAnim::Action::Stand);
+                        static Uint32 ftFormLogAt = 0;
+                        if (SDL_GetTicks() - ftFormLogAt > 2000) {
+                            ftFormLogAt = SDL_GetTicks();
+                            Log("[FTEAM] 队长等待队员站位（最大偏差 %.0fpx，容差 16px）\n", ftWorst);
+                        }
+                    }
+
                     for (auto& n : npcList)
                     {
                         if (n.freeTeamSlot <= 0 || !n.loaded || !n.sprite) continue;
@@ -16445,10 +16543,23 @@ std::function<void()> openDivineFn;
                         float mx = 0.0f, my = 0.0f, qx = fx, qy = fy, arc = 0.0f, dist = 0.0f;
                         const char* mode = "站住";
                         float ddx = 0.0f, ddy = 0.0f; bool dmoving = false;
-                        const bool ok = n.freeFollow.Update(freeTeamTrail, fx, fy, fMoving, lag, lagMin, dt,
-                                                            SIM_PLAYER_SPEED, HERO_RUN_SPEED,
-                                                            px, py, mx, my, mode,
-                                                            arc, dist, qx, qy, ddx, ddy, dmoving, FLine);
+                        bool ok = false;
+                        if (!ftForming)
+                        {
+                            ok = n.freeFollow.Update(freeTeamTrail, fx, fy, fMoving, lag, lagMin, dt,
+                                                     SIM_PLAYER_SPEED, HERO_RUN_SPEED,
+                                                     px, py, mx, my, mode,
+                                                     arc, dist, qx, qy, ddx, ddy, dmoving, FLine);
+                        }
+                        if (ftForming)
+                        {
+                            // 站位目标：队长 → 自己这条射线上，距离 = 节号 × 48px
+                            const float ox = px - fx, oy = py - fy;
+                            const float od = sqrtf(ox * ox + oy * oy);
+                            if (od > 1.0f) { qx = fx + ox / od * lag; qy = fy + oy / od * lag; }
+                            else           { qx = fx - lag; qy = fy; }
+                            mode = "站位";
+                        }
                         if (!ok)
                         {
                             // 并队被墙挡：A* 到队形点再沿路点走（节流 400ms）
@@ -16468,14 +16579,14 @@ std::function<void()> openDivineFn;
                                 else           { mx = dx / d * step; my = dy / d * step; px += mx; py += my; }
                                 if (mx * mx + my * my > 1.0f) { ddx = mx; ddy = my; dmoving = true; }
                             }
-                            mode = "并队";
+                            if (strcmp(mode, "站位") != 0) mode = "并队";   // 组建期保留"站位"标签
                         }
                         else { n.path.clear(); n.pathIdx = 0; }
 
                         n.worldX = px / 20.0f; n.worldY = py / 20.0f;
 
-                        // ---- 并队卡死兜底（同英雄队）：3.5 秒没能明显靠近队形点就瞬移归位 ----
-                        if (strcmp(mode, "并队") == 0)
+                        // ---- 并队卡死：同英雄队，重算 A*，绝不瞬移（用户要求队员自己走过去）----
+                        if (strcmp(mode, "并队") == 0 || strcmp(mode, "站位") == 0)
                         {
                             const float dq = sqrtf((qx - px) * (qx - px) + (qy - py) * (qy - py));
                             const Uint32 nowMs = SDL_GetTicks();
@@ -16486,12 +16597,10 @@ std::function<void()> openDivineFn;
                             }
                             else if (nowMs - n.followStallAt > 3500)
                             {
-                                Log("[FTEAM] 节%d 并队卡死 距队形点%.0fpx 超过3.5s → 瞬移归位\n",
+                                Log("[FTEAM] 节%d 并队卡死 距队形点%.0fpx 超过3.5s → 重算 A*（不瞬移）\n",
                                     n.freeTeamSlot, dq);
-                                n.worldX = qx / 20.0f; n.worldY = qy / 20.0f;
-                                n.path.clear(); n.pathIdx = 0;
-                                n.followStallAt = 0; n.followStallDist = 0.0f;
-                                continue;
+                                StartNpcMove(n, qx, qy);
+                                n.followStallAt = nowMs;
                             }
                         }
                         else { n.followStallAt = 0; n.followStallDist = 0.0f; }
@@ -16703,7 +16812,7 @@ std::function<void()> openDivineFn;
 
                     // ⑥ 采样队长折线（裁太老的一段；裁掉多长，各节的绝对弧长同步减掉）
                     heroLeadTrail.Push(heroWorldX, heroWorldY);
-                    const float pDrop = heroLeadTrail.Trim(heroWorldX, heroWorldY, 48.0f * 6.0f + 600.0f);
+                    const float pDrop = heroLeadTrail.Trim(heroWorldX, heroWorldY, kFollowSlotLag * 6.0f + 600.0f);
                     if (pDrop > 0.0f)
                         for (auto& n : npcList) if (n.partnerSlot > 0) n.partnerFollow.ShiftArc(pDrop);
                     const float pLen = heroLeadTrail.TotalLength(heroWorldX, heroWorldY);
@@ -16716,8 +16825,9 @@ std::function<void()> openDivineFn;
                     for (auto& n : npcList)
                     {
                         if (n.partnerSlot <= 0 || !n.loaded || !n.sprite) continue;
-                        const float lag    = n.partnerSlot * 48.0f;
-                        const float lagMin = n.partnerSlot * 34.0f;
+                        // 与组队假人共用同一组间距常量（48 / 34），两边观感完全一致
+                        const float lag    = n.partnerSlot * kFollowSlotLag;
+                        const float lagMin = n.partnerSlot * kFollowSlotLagMin;
                         float px = n.worldX * 20.0f, py = n.worldY * 20.0f;
                         float mx = 0.0f, my = 0.0f, qx = heroWorldX, qy = heroWorldY;
                         float arc = 0.0f, dist = 0.0f;
@@ -20283,6 +20393,26 @@ std::function<void()> openDivineFn;
                     int sx = (int)round(npcPixelX - camX);
                     int sy = (int)round(npcPixelY - camY);
                     npc.sprite->RenderAlpha(renderer, sx, sy, (unsigned char)(npcMaskAlpha[ent.index] + 0.5f));//NPC
+                    // ===== 假人队长头顶标志（同主角：addon/leader 常驻循环，锚点=脚底往上一身高）=====
+                    //   自走队伍的队长（freeTeamLeader）在 lua 里就是"置队长(true)"的那个对象，
+                    //   头顶要和主角一样挂 leader 特效；队员不挂。
+                    //   帧推进：这里每帧 Render 前顺手 Update 一次（地图上没有别处统一推进这条动画）。
+                    if (npc.freeTeamLeader && npc.visible)
+                    {
+                        if (!npcLeaderFx) npcLeaderFx = MakeLeaderFx();
+                        if (npcLeaderFx)
+                        {
+                            // 一帧只推进一次（同屏多个队长时不会被推快一倍）
+                            static Uint32 npcLeaderTick = 0;
+                            const Uint32 nowTick = SDL_GetTicks();
+                            if (nowTick != npcLeaderTick) { npcLeaderTick = nowTick; npcLeaderFx->Update(); }
+                            const int fxY = sy - MapSpriteHeight(npc.sprite.get());
+                            if (getenv("GDXY2_LEADERFXDBG"))
+                                fprintf(stderr, "[LEADERFX] 假人队长 index=%d 屏幕=(%d,%d) 特效锚点=(%d,%d) 帧=%d\n",
+                                        (int)ent.index, sx, sy, sx, fxY, npcLeaderFx->GetCurrentFrame());
+                            npcLeaderFx->Render(renderer, sx, fxY);
+                        }
+                    }
                     // ===== 调试：NPC 动画白色边框（空格开关）=====
                     //   白框 = 当前帧真实绘制矩形（GetDrawRectAt 和 DrawFrame 同一套锚点算法）
                     //          → 鼠标点选就应该按这个框判命中，头顶点得到、脚尖也点得到

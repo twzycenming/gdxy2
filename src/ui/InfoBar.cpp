@@ -57,6 +57,12 @@ bool InfoBar::Init(SDL_Renderer* renderer, int screenW, int screenH)
     mallBtn_.Init(r_, ResDataPathGbk("gires4/通用/坐标栏/多宝入口.tcp").c_str());
     assistBtn_.Init(r_, ResDataPathGbk("gires4/经典红木/元件按钮/小按钮.tcp").c_str());
     partnerBtn_.Init(r_, ResDataPathGbk("gires4/经典红木/元件按钮/小按钮.tcp").c_str());
+    // ★ 素材原始尺寸 117x23（长条按钮），直接缩放成 25x21 会把两端的圆角/边框挤扁 —— 看着就是"变形"。
+    //   改成九宫格拉伸：左右各保留 8px 装饰边（圆角、木纹端头）原样，只有中间平木纹被压窄。
+    //   边框参数 8 会被 UiDraw::NineSlice 自动夹到 min(texW/2, texH/2, w/2, h/2)，小尺寸也不会越界。
+    partnerBtn_.SetStretch(true, 8);
+    Log("[INFOBAR] 伙伴按钮素材原始尺寸 %dx%d（九宫格拉伸 border=8）\n",
+        partnerBtn_.GetRect().w, partnerBtn_.GetRect().h);
 
     ApplySafeOffset();   // 先算偏移，再设按钮坐标（命中判定用同一套坐标）
     LayoutButtons();
@@ -99,7 +105,7 @@ void InfoBar::LayoutButtons()
     worldBtn_.SetBounds(112+offX_, 13+offY_, 11, 11);    // 世界地图（大地图）
     mallBtn_.SetBounds(140+offX_, 0+offY_, 32, 32);      // 游戏商城
     // 「助」（召唤账号其他角色）按钮已按需求删除：不再摆位，也不参与渲染/命中。
-    partnerBtn_.SetBounds(1+offX_, 41+offY_, 20, 17);    // 邀请伙伴加入（伙伴）
+    partnerBtn_.SetBounds(1+offX_, 50+offY_, 25, 21);    // 邀请伙伴加入（伙伴）
 }
 
 void InfoBar::SetWorld(int mapId, const std::string& mapName, int tileX, int luaTileY)

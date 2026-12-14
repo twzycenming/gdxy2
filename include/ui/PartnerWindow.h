@@ -63,13 +63,23 @@ public:
     // 参战状态变化：伙伴参战/休息时回调（main.cpp 里用来提示 + 记日志）
     std::function<void(const PartnerPick& pick, bool fight)> OnFightChanged;
 
+    // 参战前置检查：main.cpp 注入「角色现在是不是队长」。
+    //   lua 的招募机器人只对队长生效（队员点参战是无效操作），这里点之前先问一次：
+    //   返回 false → 只弹提示（走 OnTip），不改参战标记。
+    void SetLeaderCheck(std::function<bool()> f) { leaderCheck_ = std::move(f); }
+    // 被拒 / 队伍满等提示：main.cpp 接到窗口层:提示窗口（中央弹窗 + 聊天）
+    std::function<void(const std::string&)> OnTip;
+
     // 当前「参战」的伙伴列表（顺序 = 列表顺序，最多 4 个 = 队伍 5 人含主角）
     const std::vector<PartnerPick>& FightingPartners() const { return fighting_; }
     int FightingCount() const { return (int)fighting_.size(); }
     // 清空参战标记（退出战斗/换队长时可调用）
     void ClearFighting();
     // 自检用：等价于点一次「参战」按钮（index 从 0 起，= lua nid - 1）
+    //   跳过「必须先当队长」的前置检查（自检要能在任何状态下摆参战位）
     void DebugToggleFight(int index);
+    // 自检用：走「参战」按钮同一条路径（含队长前置检查），用来验提示文案/拦截
+    void DebugClickFight(int index) { ToggleFight(index, false); }
 
 protected:
     bool IsInWindow(int mx, int my) const override;
@@ -102,7 +112,7 @@ private:
     void DrawList();
     void DrawDetail();
     void RefreshFightButton();
-    void ToggleFight(int index);
+    void ToggleFight(int index, bool skipLeaderCheck = false);
     // 中央的伙伴动画（lua 界面_伙伴.lua: 刷新属性 → 对象/基类/动作{外形, 模型='stand'}）
     void SyncPreview();       // 选中变化后重建 / 复用预览动画
     void ReleasePreview();    // 释放预览动画（关窗、选中清空、换外形前）
@@ -115,6 +125,8 @@ private:
     int screenW_ = 0, screenH_ = 0;
     int selected_ = -1;
     int scroll_ = 0;
+
+    std::function<bool()> leaderCheck_;   // 参战前置：角色当前是不是队长（main.cpp 注入）
 
     Image* bg_ = nullptr;
     WasButton closeBtn_;
