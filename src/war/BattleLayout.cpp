@@ -95,68 +95,42 @@ void ComputeBattleLayout(int screenW, BattleLayout& out)
     }
 }
 
-// ==================== 移动端（iOS / 安卓）：照 lua 现算 ====================
+// ==================== 移动端（iOS / 安卓）：还原 lua 现算 ====================
 // lua 战斗\位置.lua：6 排各自的起点（相对屏幕中心，就是 800×600 下的原始像素），
 //   每排 5 格，逐格 (+40, -80)；t[5]/t[6] 是双方孩子排，由 t[4]/t[1] 各平移 (40,-30)/(-40,-30)。
+// 2026-12-14 用户真机否决 v2/v3 自创布局，要求还原 lua 公式 + 真机微调：
+//   默认参数 = lua 原值（一字不差）；「站位微调」页的 7 个参数实时改 BattleLayoutAdjust()，
+//   战斗每帧重算（main.cpp 渲染段 ComputeBattleLayoutAuto）自然生效。PC 不读微调值。
 namespace {
-constexpr int kLuaRowX[6] = { -295, -195, 70, 170, 210, -335 };  // t[1] t[2] t[3] t[4] t[5] t[6]
-constexpr int kLuaRowY[6] = {  160,  205, 185, 230, 200,  130 };
-constexpr int kLuaStepX  = 40;
-constexpr int kLuaStepY  = -80;
-
-SDL_Point LuaSlot(int row, int col)   // col = 0..4
+SDL_Point LuaSlot(int row, int col, const BattleLayoutAdj& a)   // col = 0..4
 {
-    return SDL_Point{ kLuaRowX[row] + col * kLuaStepX,
-                      kLuaRowY[row] + col * kLuaStepY };
+    // 排起点：t1(-295,160) t2=t1+(rx,ry) t3(70,185) t4=t3+(rx,ry)
+    //         t5=t4+(sx,-30) t6=t1+(-sx,-30)  —— 与 lua 的 do 块逐句对应
+    const int rowX[6] = { -295, -295 + a.rx, 70, 70 + a.rx, 70 + a.rx + a.sx, -295 - a.sx };
+    const int rowY[6] = {  160,  160 + a.ry, 185, 185 + a.ry, 185 + a.ry - 30,  160 - 30 };
+    return SDL_Point{ rowX[row] + col * a.sx,
+                      rowY[row] - col * a.sy };
 }
 }  // namespace
 
+BattleLayoutAdj& BattleLayoutAdjust()
+{
+    static BattleLayoutAdj adj;
+    return adj;
+}
+
 void ComputeBattleLayoutMobile(int screenW, int screenH, BattleLayout& out)
 {
-    // 2026-12-13 真机反馈 + 梦幻/大话手游战斗截图核对：官方手游不是 PC lua 的
-    //   "固定 80px 大斜步"，而是把人物排/宠物排按屏幕可用高度上下摊开
-    //   （排距≈一个精灵高），排内小斜步、列宽均分。旧版线性压缩把两排 interleaved
-    //   挤进 178px 窄带（排距仅 ~35）→ 真机太密集。现按行分配：
-    //     人物排脚锚点贴带上缘、宠物排贴下缘，孩子排跟在人物排上方一点；
-    //     排内斜步 = 带高*6%，列在各自半屏内均分。
-    //   精灵仍 1:1（渲染链无缩放钩子），靠排距≥精灵高消除排间重叠。
-    //   PC 走 ComputeBattleLayout 采样表，不受影响。
-    const int kSpriteH   = 110;  // 站立精灵最大高度（Was::Render 1:1 无缩放）
-    const int kTopHud    = 60;   // 战斗左上信息栏 / 右上头像面板高度
-    const int kBottomBar = 45;   // 底栏 / 输入框预留
-    const int kMenuW     = 100;  // 右侧指令面板 60 + lua 右边距 40
-    const int kCenterGap = 60;   // 中线两侧留空（倒计时/特效区）
-    const int kPetShift  = 30;   // 宠物排相对人物排向中线收（lua t2=t1+100x 的手游缩减）
+    const BattleLayoutAdj& a = BattleLayoutAdjust();
+    const float k = a.scalePct / 100.0f;
+    out.scale = k;
+    const float cx = screenW * 0.5f + a.ox;
+    const float cy = screenH * 0.5f + a.oy;
 
-    const int x0 = ui::SafeLeft();
-    const int x1 = screenW - ui::SafeRight() - kMenuW;
-    const int y0 = kTopHud + kSpriteH;
-    const int y1 = screenH - kBottomBar;
-    const int cx = screenW / 2;
-
-    const float bandH = (float)((y1 > y0) ? (y1 - y0) : 1);
-    const float stepY = bandH * 0.06f;          // 排内小斜步（393 高≈11px）
-    const float childDy = bandH * 0.16f;        // 孩子排在人物排上方（≈28px）
-    out.scale = bandH / 420.0f;
-
-    // 行：0=敌人物 t1 / 1=敌宠 t2 / 2=我宠 t3 / 3=我人物 t4 / 4=我孩子 t5 / 5=敌孩子 t6
-    const float ex0 = (float)x0,        ex1 = (float)(cx - kCenterGap);
-    const float ax0 = (float)(cx + kCenterGap), ax1 = (float)x1;
     auto put = [&](SDL_Point& dst, int row, int col) {
-        const float t = col / 4.0f;
-        float x = 0, y = 0;
-        switch (row) {
-        case 0: x = ex0 + (ex1 - ex0) * t;             y = y0 + (4 - col) * stepY; break;
-        case 1: x = ex0 + (ex1 - ex0) * t + kPetShift; y = y1 - col * stepY; break;
-        case 2: x = ax0 + (ax1 - ax0) * t - kPetShift; y = y1 - col * stepY; break;
-        case 3: x = ax0 + (ax1 - ax0) * t;             y = y0 + (4 - col) * stepY; break;
-        case 4: x = ax0 + (ax1 - ax0) * t - 25;        y = y0 + (4 - col) * stepY - childDy; break;
-        default:x = ex0 + (ex1 - ex0) * t + 25;        y = y0 + (4 - col) * stepY - childDy; break;
-        }
-        if (x < x0) x = (float)x0;
-        if (x > x1) x = (float)x1;
-        dst.x = (int)std::lround(x);
-        dst.y = (int)std::lround(y);
+        const SDL_Point p = LuaSlot(row, col, a);
+        dst.x = (int)std::lround(cx + p.x * k);
+        dst.y = (int)std::lround(cy + p.y * k);
     };
 
     // 我方 1..10 = t[4] 的 3,2,4,1,5 → t[3] 同序（和 lua 的 r 数组一字不差）

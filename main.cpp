@@ -5679,6 +5679,26 @@ std::function<void()> openDivineFn;
             Log("[MOBILE] 边距写入 gdxy2.ini [MobileUI] 左=%d 右=%d → %s\n",
                 l - ui::BaseLeft(), r - ui::BaseRight(), (okL && okR) ? "成功" : "失败");
         };
+        // ---- 站位微调页：滑块实时写 BattleLayoutAdjust()，战斗每帧重算自然生效 ----
+        //   松手/保存/重置/退出 落 gdxy2.ini [BattleLayout]，下次启动读回。
+        mobileLayoutWindow.onApplyBattle = []() {
+            const BattleLayoutAdj& a = BattleLayoutAdjust();
+            Log("[MOBILE] 站位微调 缩放=%d%% X=%+d Y=%+d 横步=%d 竖步=%d 排横=%d 排竖=%d\n",
+                a.scalePct, a.ox, a.oy, a.sx, a.sy, a.rx, a.ry);
+        };
+        mobileLayoutWindow.onSaveBattle = []() {
+            const BattleLayoutAdj& a = BattleLayoutAdjust();
+            bool ok = true;
+            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "ScalePct", a.scalePct) && ok;
+            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "OffsetX",  a.ox) && ok;
+            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "OffsetY",  a.oy) && ok;
+            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "StepX",    a.sx) && ok;
+            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "StepY",    a.sy) && ok;
+            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "RowX",     a.rx) && ok;
+            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "RowY",     a.ry) && ok;
+            Log("[MOBILE] 站位写入 gdxy2.ini [BattleLayout] 缩放=%d%% X=%+d Y=%+d 横步=%d 竖步=%d 排横=%d 排竖=%d → %s\n",
+                a.scalePct, a.ox, a.oy, a.sx, a.sy, a.rx, a.ry, ok ? "成功" : "失败");
+        };
         if (ui::IsMobileUI())
         {
             systemWindow.SetMobileLayoutHandler([&]() {
@@ -20556,6 +20576,17 @@ int main(int argc,char* argv[])
                 IOS_LOG("[safe] 手工微调 左=%+d 右=%+d → 实际内缩 左=%d 右=%d\n",
                         adjL, adjR, ui::SafeLeft(), ui::SafeRight());
             }
+            // 上次「站位微调」存下来的参数（默认 = lua 原值；只移动端读）
+            {
+                BattleLayoutAdj& a = BattleLayoutAdjust();
+                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "ScalePct", &a.scalePct);
+                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "OffsetX",  &a.ox);
+                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "OffsetY",  &a.oy);
+                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "StepX",    &a.sx);
+                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "StepY",    &a.sy);
+                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "RowX",     &a.rx);
+                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "RowY",     &a.ry);
+            }
 
             IOS_LOG("[safe] 内缩 左=%d 右=%d 上=%d 下=%d (窗口 %dx%d)\n", pl, pr, pt, pb, iw, ih);
         }
@@ -20681,6 +20712,17 @@ int main(int argc,char* argv[])
         IniConfig::ReadInt("gdxy2.ini", "MobileUI", "LeftAdj",  &adjL);
         IniConfig::ReadInt("gdxy2.ini", "MobileUI", "RightAdj", &adjR);
         ui::SetSideAdjust(adjL, adjR);
+        // 上次「站位微调」存下来的参数（默认 = lua 原值；只移动端读）
+        {
+            BattleLayoutAdj& a = BattleLayoutAdjust();
+            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "ScalePct", &a.scalePct);
+            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "OffsetX",  &a.ox);
+            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "OffsetY",  &a.oy);
+            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "StepX",    &a.sx);
+            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "StepY",    &a.sy);
+            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "RowX",     &a.rx);
+            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "RowY",     &a.ry);
+        }
 
         Log("[SAFE] 安卓 屏幕 %dx%d 密度 %.2f → 画布 %dx%d；刘海 物理 左=%d 右=%d 上=%d 下=%d"
             " → 内缩 左=%d 右=%d（手工微调 %+d/%+d，实际 左=%d 右=%d）\n",
