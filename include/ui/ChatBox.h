@@ -104,6 +104,13 @@ public:
     bool HandleEvent(const SDL_Event& e);
     bool MouseInside(int mx, int my) const;
 
+    // iOS 专用兜底：SDL 的「触摸→鼠标」合成在 iOS 真机上不可靠（常见只有 DOWN
+    //   没有 UP，或没有 MOUSEMOTION），导致 9 个工具栏按钮（含最左「收起/展开」）
+    //   点了没反应。这里直接用 SDL_FINGER* 接一遍：抬起后延迟 150ms 执行点击，
+    //   期间若鼠标路径已经成功点过同一个按钮就不重复执行。
+    //   安卓不走这里（安卓合成事件完整、且 inputs::FixEvent 已换算坐标）。
+    bool HandleFingerEvent(const SDL_Event& e, int screenW, int screenH);
+
     // 战斗中"看得见但不吃鼠标"：面板位置照 lua 不动，但鼠标事件全部放行，
     // 这样被面板盖住的最下面那只怪照样能点；地图态必须关掉（否则点面板会让角色走位）
     void SetClickThrough(bool v) { clickThrough_ = v; }
@@ -114,6 +121,8 @@ public:
 
     void SetVisible(bool v) { visible_ = v; }
     bool Visible() const { return visible_; }
+    // 收起态：面板、列表、整排按钮都不画，只留最左边那个按钮用来展开
+    bool Collapsed() const { return collapsed_; }
     void SetFont(int size) { fontSize_ = size; }
 
     const SDL_Rect& PanelRect() const { return panel_; }
@@ -184,6 +193,8 @@ private:
     float              scroll_ = 0.0f;      // 距底部的滚动像素
     bool               visible_ = true;
     bool               clickThrough_ = false;   // 战斗态：只显示、不吃鼠标
+    // 收起态（工具栏第 1 个按钮切换）：聊天面板+整排按钮全隐藏，只剩这个按钮
+    bool               collapsed_ = false;
 
     // ---- 面板状态（lua：内容区域 的 高度 / 坐标 / 滚动开关）----
     int                panelH_ = 140;
@@ -197,6 +208,12 @@ private:
     Was                btnSel_;             // 禁止按钮.tcp（滚动按钮选中态）
     bool               toolbarReady_ = false;
     int                hoverBtn_ = -1;
+
+    // ---- iOS 触摸兜底（见 HandleFingerEvent）----
+    Uint32             lastBtnClickTick_ = 0;   // 鼠标路径最近一次成功点击按钮的时刻
+    int                fingerBtn_ = -1;         // 手指当前按住的按钮
+    int                fingerPendBtn_ = -1;     // 手指抬起、等待兜底执行的按钮
+    Uint32             fingerUpTick_ = 0;
 
     // 移动按钮拖拽
     bool               dragPressed_ = false;

@@ -14182,6 +14182,16 @@ std::function<void()> openDivineFn;
                 //   必须排在 ChatBox 之前：弹出列表往上伸进聊天面板区域，
                 //   否则列表行会被面板先吃掉，点不到
                 if (!targetUIHidden && !overUiWindow && gameUI.HandleChannelEvent(e)) continue;
+                // ---- iOS：聊天栏 9 个工具栏按钮的手指兜底 ----
+                //   SDL 的触摸→鼠标合成在 iOS 真机上常只有 DOWN 没有 UP，导致最左
+                //   「收起/展开聊天栏」点了没反应（安卓合成完整，不受影响）。
+                //   ChatBox 内部有去重：鼠标路径已成功点击过就不重复执行。
+#if defined(GDXY2_IOS)
+                if (!targetUIHidden && !overUiWindow &&
+                    (e.type == SDL_FINGERDOWN || e.type == SDL_FINGERMOTION || e.type == SDL_FINGERUP) &&
+                    ChatBox::Get().HandleFingerEvent(e, SCREEN_W, SCREEN_H))
+                    continue;
+#endif
                 if (!targetUIHidden && !overUiWindow && ChatBox::Get().HandleEvent(e)) continue;
                 if (e.type == SDL_KEYDOWN && getenv("GDXY2_KEYLOG"))
                     Log("[KEY] sym=%d repeat=%d focusBox=%d\n", (int)e.key.keysym.sym, (int)e.key.repeat, focusBox);

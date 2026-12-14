@@ -18,6 +18,7 @@
 #include "war/BattleItems.h"       // 战斗道具表：BattleItemById
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -58,7 +59,7 @@ namespace
 
     // 对应 lua 的 按钮:置提示(...)
     const char* kBtnTip[9] = {
-        "#Y切换聊天窗口", "#Y上滚", "#Y下滚", "#Y移动", "#Y加大",
+        "#Y收起/展开聊天栏", "#Y上滚", "#Y下滚", "#Y移动", "#Y加大",
         "#Y缩小", "#Y频道选择", "#Y滚动开关", "#Y聊天记录",
     };
 
@@ -361,16 +362,24 @@ void ChatBox::OnToolbarClick(int idx)
 {
     Log("[CHAT] 工具栏按钮 %d 点击\n", idx);
 
-    auto bigMax = [this]() -> float {
-        float m = BigContentHeight() - (float)bigList_.h;
-        return m > 0.0f ? m : 0.0f;
-    };
-
     switch (idx)
     {
-    case 0:     // 左键按钮：切换聊天窗口
-        if (bigMode_ == 1) { bigMode_ = 0; bigCache_.clear(); bigScroll_ = 0.0f; }
-        else { bigMode_ = 1; BuildBigCache(); bigScroll_ = bigMax(); }
+    case 0:     // 左键按钮：收起 / 展开整条聊天栏（收起时只留这一个按钮）
+        //   lua 里这个按钮是"切换聊天窗口"，但聊天窗口另有第 9 个「历史按钮」能打开，
+        //   两个按钮功能重复。这里改成收起/展开：手机上左下角常挡视线，
+        //   一下收干净，只留自己用来还原。
+        collapsed_ = !collapsed_;
+        if (collapsed_)
+        {
+            // 一起收掉：频道菜单、道具浮窗、大聊天窗（否则收起后还挂着一块）
+            channelOpen_ = false;
+            linkTipOpen_ = false;
+            bigMode_ = 0;
+            bigCache_.clear();
+            bigScroll_ = 0.0f;
+            hoverBtn_ = -1;
+        }
+        Log("[CHAT] 聊天栏 %s\n", collapsed_ ? "已收起" : "已展开");
         break;
     case 1:     // 上键按钮：往上翻（看更早）+ 关自动滚动
         ScrollBy(-(float)list_.h / 2.0f);
@@ -644,6 +653,19 @@ void ChatBox::Update(float dt)
         for (int i = 0; i < kBtnCount; ++i)
             btn_[i].Update();            // 移动按钮的 OnHold 靠它驱动
 
+    // iOS 手指兜底：抬起 150ms 后仍没等到鼠标路径的成功点击 → 自己执行
+    if (fingerPendBtn_ >= 0 && SDL_GetTicks() - fingerUpTick_ >= 150)
+    {
+        const int idx = fingerPendBtn_;
+        fingerPendBtn_ = -1;
+        if (lastBtnClickTick_ < fingerUpTick_)     // 鼠标路径没成功才算兜底生效
+        {
+            Log("[CHAT] iOS 手指兜底点击按钮 %d\n", idx);
+            lastBtnClickTick_ = SDL_GetTicks();
+            OnToolbarClick(idx);
+        }
+    }
+
     float mx = MaxScroll();
     if (scroll_ > mx) scroll_ = mx;
     if (scroll_ < 0.0f) scroll_ = 0.0f;
@@ -656,7 +678,54 @@ void ChatBox::Update(float dt)
 
 bool ChatBox::MouseInside(int mx, int my) const
 {
+    if (collapsed_) return false;          // 收起后面板不占位，鼠标全部让给地图
     return InRect(list_, mx, my);
+}
+
+// iOS 兜底：SDL 的「触摸→鼠标」合成在真机上不可靠（常见只有 DOWN 没有 UP），
+//   直接拿 SDL_FINGER* 补一遍 9 个工具栏按钮的点击。
+//   去重：抬起后延迟 150ms 才执行；若这段时间内鼠标路径已经成功点过（lastBtnClickTick_
+//   晚于这次手指抬起），说明合成事件是好的，直接放弃兜底，绝不双触发。
+bool ChatBox::HandleFingerEvent(const SDL_Event& e, int screenW, int screenH)
+{
+    if (!visible_ || !toolbarReady_ || screenW <= 0 || screenH <= 0) return false;
+    if (bigMode_ != 0) return false;                 // 大聊天窗不接（它有自己的关闭按钮链路）
+    const int nBtn = collapsed_ ? 1 : kBtnCount;     // 收起态只剩按钮 0（用来展开）
+
+    const int x = (int)std::lroundf(e.tfinger.x * (float)screenW);
+    const int y = (int)std::lroundf(e.tfinger.y * (float)screenH);
+
+    if (e.type == SDL_FINGERDOWN)
+    {
+        fingerBtn_ = -1;
+        fingerPendBtn_ = -1;
+        for (int i = 0; i < nBtn; ++i)
+        {
+            if (!btn_[i].HitTest(x, y)) continue;
+            fingerBtn_ = i;
+            return true;                 // 吃掉，别让底层当成点击/拖动
+        }
+        return false;
+    }
+    if (e.type == SDL_FINGERMOTION)
+    {
+        if (fingerBtn_ < 0) return false;
+        if (!btn_[fingerBtn_].HitTest(x, y)) fingerBtn_ = -1;   // 滑出按钮 = 取消
+        return true;
+    }
+    if (e.type == SDL_FINGERUP)
+    {
+        if (fingerBtn_ < 0) return false;
+        const int idx = fingerBtn_;
+        fingerBtn_ = -1;
+        if (btn_[idx].HitTest(x, y))
+        {
+            fingerPendBtn_ = idx;
+            fingerUpTick_  = SDL_GetTicks();
+        }
+        return true;
+    }
+    return false;
 }
 
 bool ChatBox::HandleEvent(const SDL_Event& e)
@@ -667,6 +736,19 @@ bool ChatBox::HandleEvent(const SDL_Event& e)
     inputs::Mouse(&gmx0, &gmy0);
     int mx0 = EventMouseX(e, gmx0);
     int my0 = EventMouseY(e, gmy0);
+
+    // 收起态：整条聊天栏只剩下第 1 个按钮，事件也只喂给它，其余一律放行给地图/战斗
+    if (collapsed_)
+    {
+        if (!toolbarReady_) return false;
+        if (e.type != SDL_MOUSEBUTTONDOWN && e.type != SDL_MOUSEBUTTONUP &&
+            e.type != SDL_MOUSEMOTION)
+            return false;
+        const bool hit = btn_[0].HandleEventAt(e, mx0, my0);
+        if (hit) lastBtnClickTick_ = SDL_GetTicks();
+        hoverBtn_ = btn_[0].HitTest(mx0, my0) ? 0 : -1;
+        return hit;
+    }
 
     // 战斗态（clickThrough_）：面板本体不挡战场（被面板盖住的最下面那只怪照样能点），
     // 但鼠标压在「9 个工具栏按钮 / 频道菜单 / 消息超链接」上时，照 lua 一样照常响应并吞掉事件。
@@ -775,7 +857,7 @@ bool ChatBox::HandleEvent(const SDL_Event& e)
     {
         for (int i = 0; i < kBtnCount; ++i)
         {
-            if (btn_[i].HandleEventAt(e, mx, my)) consumed = true;
+            if (btn_[i].HandleEventAt(e, mx, my)) { consumed = true; lastBtnClickTick_ = SDL_GetTicks(); }
             if (btn_[i].HitTest(mx, my)) hover = i;
         }
         hoverBtn_ = isMotion ? hover : (consumed ? hover : -1);
@@ -923,6 +1005,13 @@ void ChatBox::Render()
     if (!visible_ || !r_) return;
     if (screenW_ <= 0 || screenH_ <= 0) return;
 
+    // 收起态：面板/列表/整排按钮都不画，只剩最左边那个按钮（点它展开）
+    if (collapsed_)
+    {
+        if (toolbarReady_) btn_[0].Render();
+        return;
+    }
+
     // 大聊天窗开着时，lua 会把 聊天控件 整个隐藏
     if (bigMode_ != 0)
     {
@@ -992,6 +1081,9 @@ bool ChatBox::LinkAt(int mx, int my) const
 bool ChatBox::HoverFinger(int mx, int my) const
 {
     if (!visible_ || !r_) return false;
+
+    // 收起态：只有那一个按钮算可点
+    if (collapsed_) return toolbarReady_ && btn_[0].HitTest(mx, my);
 
     // 大聊天窗：关闭按钮 + 里面的超链接
     if (bigMode_ != 0)
