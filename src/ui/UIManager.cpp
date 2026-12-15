@@ -54,6 +54,16 @@ bool UIManager::HandleEvent(const SDL_Event& e)
         }
         if (!top)
         {
+            // 指针已经跑出所有窗口矩形，但按下是在某个窗口里接住的（拖滑块/拖按钮时很常见）：
+            //   抬起必须还给那个窗口，否则按钮卡在"按下"、滑块松不开。
+            if (e.type == SDL_MOUSEBUTTONUP && mouseCapture_)
+            {
+                UIWindow* cap = mouseCapture_;
+                mouseCapture_ = nullptr;
+                if (cap->IsOpen())
+                    cap->HandleEvent(e);
+                return true;
+            }
             // 指针不在任何窗口上。但如果有窗口正"手上拿着东西"（lua 鼠标层.附加），
             // 这次按下/抬起必须先交给它：
             //   抬起 → 物品:丢弃()（把道具从背包拖到地图上松手）

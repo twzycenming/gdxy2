@@ -19,6 +19,7 @@
 #include "MagicEffect.h"
 
 #include <memory>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -79,6 +80,10 @@ public:
 
     // 播放一批动作；sink 用于"命中帧才真正扣血"
     void Play(const std::vector<Action>& acts, IBattleSink* sink);
+
+    // 战斗文字回调：每个动作轮到播放时把"谁对谁做了什么"（如「假人1 施放 催眠咒」）
+    // 交给左下的聊天面板（main 里接 ChatBox::AddBattle）。空指针 = 不播报。
+    void SetSayHandler(std::function<void(const std::string&)> f) { onSay_ = std::move(f); }
     void Update(float dt);
 
     bool Busy() const { return !steps_.empty(); }
@@ -148,7 +153,7 @@ public:
 #endif
 
 private:
-    enum StepKind { kWait = 0, kMoveIn, kMoveOut, kMovePair, kPlay, kPlayFinish, kHit, kDie, kRevive, kAddon, kMagic, kBuffAdd, kBuffDel, kShout };
+    enum StepKind { kWait = 0, kMoveIn, kMoveOut, kMovePair, kPlay, kPlayFinish, kHit, kDie, kRevive, kAddon, kMagic, kBuffAdd, kBuffDel, kShout, kSay };
 
     struct Step
     {
@@ -216,6 +221,7 @@ private:
 private:
     std::vector<Step>      steps_;
     IBattleSink*           sink_ = nullptr;
+    std::function<void(const std::string&)> onSay_;   // 战斗文字 → 聊天面板
     bool dead_[31] = { false };
     std::vector<FloatText> texts_;
 

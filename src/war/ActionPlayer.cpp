@@ -649,6 +649,18 @@ void ActionPlayer::Play(const std::vector<Action>& acts, IBattleSink* sink)
     {
         const Action& a = acts[i];
 
+        // ★ 战斗文字（左下聊天面板实时播报）：动作里带了 text 就先排一个"念一句"的零时长步，
+        //   轮到它才播报，和 lua 回合数据按顺序回放同口径。
+        //   喊话(HanHua) 的 text 是气泡内容，由它自己的 kShout 步处理，这里跳过。
+        if (a.kind != ActKind::HanHua && !a.text.empty()) {
+            Step t;
+            t.kind = kSay;
+            t.pos  = a.pos;
+            t.text = a.text;
+            t.dur  = 0.20f;      // 一条条往外冒，别在同一帧刷满
+            steps_.push_back(t);
+        }
+
         switch (a.kind)
         {
         case ActKind::WuGong:
@@ -1050,6 +1062,19 @@ void ActionPlayer::Play(const std::vector<Action>& acts, IBattleSink* sink)
             break;
         }
 
+        // 战斗文字（提示/播报）：只是往聊天面板写一行，没有任何动画
+        case ActKind::TiShi:
+        {
+            if (a.text.empty()) break;
+            Step s;
+            s.kind = kSay;
+            s.pos  = a.pos;
+            s.text = a.text;
+            s.dur  = 0.20f;
+            steps_.push_back(s);
+            break;
+        }
+
         // 喊话（lua 战斗\回合数据.lua:83 战斗数据:喊话 → 动作='喊话'，
         //   播放时 战斗\动作\喊话.lua:10-15 自己:添加喊话(t.内容)）
         //   在动作序列里占一个"零时长"步：轮到这句才冒泡，和 lua 的排队顺序一致。
@@ -1163,6 +1188,17 @@ void ActionPlayer::Update(float dt)
         if (!s.started) {
             s.started = true;
             RemoveBuffFx(s.target ? s.target : s.pos, s.buffId);
+        }
+        if (s.t >= s.dur) Pop();
+        break;
+    }
+
+    // 战斗文字：轮到这一步时往聊天面板写一行（main 通过 SetSayHandler 接到 ChatBox）
+    case kSay:
+    {
+        if (!s.started) {
+            s.started = true;
+            if (onSay_ && !s.text.empty()) onSay_(s.text);
         }
         if (s.t >= s.dur) Pop();
         break;
