@@ -78,11 +78,14 @@ void SetSettingBool(RoleInfo* role, const std::string& key, bool b)
 int  VolEnabled(long long v) { return (int)(v & 128); }
 int  VolValue(long long v)   { return (int)(v & 127); }
 
-// 分辨率三档（系统窗内单选，替代原来的底部 3 个 HUD 改大小按钮）
-const int kResolutionW[3] = { 640, 800, 1024 };
-const int kResolutionH[3] = { 480, 600, 600 };
-const char* kResolutionText[3] = { "640x480", "800x600", "1024x600" };
-const int kResolutionX[3] = { 95, 200, 305 };   // 相对系统窗左上角
+// 分辨率档位（下拉框，替代原来的 3 个互斥勾选框：那三个放不下 1024x768 / 1366x768）
+//   前 3 档顺序与旧的单选索引完全一致（GDXY2_SYSRES=0/1/2 与已有存档不受影响）。
+const int kResCount = 5;
+const int kResolutionW[kResCount] = { 640, 800, 1024, 1024, 1366 };
+const int kResolutionH[kResCount] = { 480, 600, 600,  768,  768 };
+const char* kResolutionText[kResCount] = { "640x480", "800x600", "1024x600", "1024x768", "1366x768" };
+// 下拉框（收起状态那条）相对系统窗左上角；弹出列表从它上沿往上长（向下会超出面板 394 下沿）
+const int kResBoxX = 92, kResBoxY = 349, kResBoxW = 170, kResBoxH = 26, kResRowH = 24;
 
 } // namespace
 
@@ -90,7 +93,6 @@ SystemWindow::SystemWindow() = default;
 
 SystemWindow::~SystemWindow()
 {
-    resChecks_.clear();
     checks_.clear();
     closeBtn_.reset();
     panelWas_.Destroy();
@@ -145,7 +147,6 @@ bool SystemWindow::Init(SDL_Renderer* r, RoleInfo* role, int screenW, int screen
         keys_.push_back(key);
     }
 
-    BuildResolutionButtons(r);
     SyncResolutionFromSize(screenW, screenH);
 
     // 多开外壳开关（第 11 个多选按钮）：
@@ -171,6 +172,9 @@ void SystemWindow::CenterOn(int screenW, int screenH)
     windowX = (screenW - kPanelW) / 2;
     windowY = (screenH - kPanelH) / 2;
     SyncResolutionFromSize(screenW, screenH);
+    resOpen_ = resForceOpen_;         // 换分辨率/换窗口大小后列表一律收起（自检模式除外）
+    resArm_  = -1;
+    resHover_ = -1;
     Layout();
 }
 
@@ -186,37 +190,12 @@ void SystemWindow::Toggle(int screenW, int screenH)
     Open();
 }
 
-void SystemWindow::BuildResolutionButtons(SDL_Renderer* r)
-{
-    resChecks_.clear();
-    for (int i = 0; i < 3; ++i)
-    {
-        std::unique_ptr<MultiSelectButton> b(new MultiSelectButton());
-        if (!b->Init(r, MultiSelectButton::Style::Checkbox, "ui/duoxuank.tcp"))
-            return;
-        b->OnToggle = [this, i](bool on)
-        {
-            // 单选：点已选中的按钮会被 Checkbox 取消，这里立即恢复；
-            // 点未选中的按钮才真正切换。
-            if (!on)
-            {
-                if (resChecks_.size() == 3) resChecks_[i]->SetSelected(true, false);
-                return;
-            }
-            SelectResolution(i, true);
-        };
-        resChecks_.push_back(std::move(b));
-    }
-}
-
 void SystemWindow::SyncResolutionFromSize(int w, int h)
 {
-    if (resChecks_.size() != 3) return;
-
     // 拖拽改变窗口大小时也把最接近的一档点亮（不触发 SDL_SetWindowSize）
     int best = 0;
     long long bestDist = (long long)w * w + (long long)h * h;  // 足够大的初值
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < kResCount; ++i)
     {
         const long long dx = w - kResolutionW[i];
         const long long dy = h - kResolutionH[i];
@@ -228,17 +207,15 @@ void SystemWindow::SyncResolutionFromSize(int w, int h)
         }
     }
     resIndex_ = best;
-    for (int i = 0; i < 3; ++i)
-        resChecks_[i]->SetSelected(i == resIndex_, false);
 }
 
 void SystemWindow::SelectResolution(int idx, bool apply)
 {
-    if (idx < 0 || idx > 2 || resChecks_.size() != 3) return;
+    if (idx < 0 || idx >= kResCount) return;
 
     resIndex_ = idx;
-    for (int i = 0; i < 3; ++i)
-        resChecks_[i]->SetSelected(i == resIndex_, false);
+    resOpen_  = false;
+    resArm_   = -1;
 
     if (!apply) return;
     if (!window_)
@@ -276,17 +253,134 @@ void SystemWindow::SelectResolution(int idx, bool apply)
 
 void SystemWindow::LayoutResolution()
 {
-    if (resChecks_.size() != 3) return;
-    // 移动端不显示分辨率三档（改窗口大小对手机没有意义，那三个勾选框反而是误点源）；
+    // 移动端整行不显示（改窗口大小对手机没有意义，那个下拉框反而是误点源）；
     //   这一行腾出来放「边距调节」（左）和「退出游戏」（右），PC 端坐标一律不变。
     if (ui::IsMobileUI())
     {
-        for (int i = 0; i < 3; ++i)
-            resChecks_[i]->SetBounds(windowX - 1000, windowY - 1000, 30, 28);   // 挪出窗口 = 不可见/不可点
+        resBox_ = SDL_Rect{ 0, 0, 0, 0 };      // w=0 → 不画也不可点
+        resOpen_ = false;
         return;
     }
-    for (int i = 0; i < 3; ++i)
-        resChecks_[i]->SetBounds(windowX + kResolutionX[i], windowY + 350, 30, 28);
+    resBox_ = SDL_Rect{ windowX + kResBoxX, windowY + kResBoxY, kResBoxW, kResBoxH };
+}
+
+SDL_Rect SystemWindow::ResPopupRect() const
+{
+    // 面板只有 394 高，框本身就在 y=349~375，向下弹会截断 → 一律往上弹
+    return SDL_Rect{ resBox_.x, resBox_.y - kResCount * kResRowH, resBox_.w, kResCount * kResRowH };
+}
+
+int SystemWindow::ResItemAt(int mx, int my) const
+{
+    if (!resOpen_ || resBox_.w <= 0) return -1;
+    const SDL_Rect p = ResPopupRect();
+    if (mx < p.x || mx >= p.x + p.w || my < p.y || my >= p.y + p.h) return -1;
+    const int i = (my - p.y) / kResRowH;
+    return (i >= 0 && i < kResCount) ? i : -1;
+}
+
+// 画「分辨率」标题 + 收起态长条 + （展开时）向上的选项列表
+void SystemWindow::RenderResolutionDrop()
+{
+    if (resBox_.w <= 0) return;
+
+    TextStyle head;
+    head.size   = 14;
+    head.bold   = true;
+    head.shadow = true;
+    head.color  = SDL_Color{ 187, 165, 75, 255 };
+    TextRender::Get().Draw("分辨率", windowX + 30, windowY + 356, head);
+
+    // ---- 收起态长条：当前分辨率 + 右侧下三角 ----
+    const SDL_Rect b = resBox_;
+    const bool hov = resBoxHover_ || resOpen_;
+    UiDraw::Fill(r_, b.x, b.y, b.w, b.h, hov ? 96 : 60, hov ? 66 : 44, hov ? 36 : 26, 235);
+
+    const Uint8 er = hov ? 226 : 150, eg = hov ? 196 : 128, eb = hov ? 96 : 62;
+    UiDraw::Fill(r_, b.x, b.y, b.w, 1, er, eg, eb, 255);
+    UiDraw::Fill(r_, b.x, b.y + b.h - 1, b.w, 1, er, eg, eb, 255);
+    UiDraw::Fill(r_, b.x, b.y, 1, b.h, er, eg, eb, 255);
+    UiDraw::Fill(r_, b.x + b.w - 1, b.y, 1, b.h, er, eg, eb, 255);
+
+    TextStyle lab;
+    lab.size   = 14;
+    lab.bold   = false;
+    lab.shadow = true;
+    lab.color  = SDL_Color{ 240, 230, 190, 255 };
+    TextRender::Get().Draw(kResolutionText[resIndex_], b.x + 12, b.y + 5, lab);
+
+    {
+        const int cx = b.x + b.w - 16, cy = b.y + b.h / 2;
+        for (int i = 0; i < 5; ++i)
+            UiDraw::Fill(r_, cx - (4 - i), cy - 3 + i, (4 - i) * 2 + 1, 1, 236, 214, 150, 255);
+    }
+
+    if (!resOpen_) return;
+
+    // ---- 展开的列表：从长条上沿往上弹（面板下沿只有 394，向下会被截断）----
+    const SDL_Rect p = ResPopupRect();
+    UiDraw::Fill(r_, p.x + 3, p.y + 3, p.w, p.h, 0, 0, 0, 110);      // 投影
+    UiDraw::Fill(r_, p.x, p.y, p.w, p.h, 34, 26, 18, 246);
+
+    for (int i = 0; i < kResCount; ++i)
+    {
+        const SDL_Rect row{ p.x, p.y + i * kResRowH, p.w, kResRowH };
+        if (i == resHover_) UiDraw::Fill(r_, row.x + 1, row.y, row.w - 2, row.h - 1, 104, 72, 34, 255);
+
+        TextStyle it = lab;
+        if (i == resIndex_) { it.bold = true; it.color = SDL_Color{ 255, 240, 170, 255 }; }
+        TextRender::Get().Draw(kResolutionText[i], row.x + 12, row.y + 4, it);
+
+        // 已选那一项右侧画个对勾（两笔小方块拼的，不依赖字体里有没有 √）
+        if (i == resIndex_)
+        {
+            const int x = row.x + row.w - 26, y = row.y + 11;
+            for (int k = 0; k < 4; ++k)  UiDraw::Fill(r_, x + k,     y + k, 2, 2, 255, 226, 130, 255);
+            for (int k = 0; k < 8; ++k)  UiDraw::Fill(r_, x + 3 + k, y + 4 - k, 2, 2, 255, 226, 130, 255);
+        }
+    }
+
+    UiDraw::Fill(r_, p.x, p.y, p.w, 1, er, eg, eb, 255);
+    UiDraw::Fill(r_, p.x, p.y + p.h - 1, p.w, 1, er, eg, eb, 255);
+    UiDraw::Fill(r_, p.x, p.y, 1, p.h, er, eg, eb, 255);
+    UiDraw::Fill(r_, p.x + p.w - 1, p.y, 1, p.h, er, eg, eb, 255);
+}
+
+// 下拉框的鼠标处理：必须在「其它控件」之前调用 —— 列表展开时它盖在开关上面
+bool SystemWindow::HandleResolutionDrop(const SDL_Event& e, int mx, int my)
+{
+    if (resBox_.w <= 0) return false;
+
+    const bool inBox = mx >= resBox_.x && mx < resBox_.x + resBox_.w &&
+                       my >= resBox_.y && my < resBox_.y + resBox_.h;
+    const int  item  = ResItemAt(mx, my);
+
+    if (e.type == SDL_MOUSEMOTION)
+    {
+        resBoxHover_ = inBox;
+        resHover_    = item;
+        return false;                     // 只是悬停：不吞事件，让别的控件照常高亮
+    }
+    if (e.type != SDL_MOUSEBUTTONDOWN && e.type != SDL_MOUSEBUTTONUP) return false;
+    if (e.button.button != SDL_BUTTON_LEFT) return false;
+
+    if (e.type == SDL_MOUSEBUTTONDOWN)
+    {
+        if (inBox) { resOpen_ = !resOpen_; resArm_ = -1; return true; }
+        if (item >= 0) { resArm_ = item; return true; }
+        if (resOpen_) { resOpen_ = false; resArm_ = -1; return true; }   // 点列表外 → 收起并吃掉这一下
+        return false;
+    }
+
+    // MOUSEBUTTONUP：抬起时还在同一项才真正切换（与项目里其它按钮的口径一致）
+    const int armed = resArm_;
+    resArm_ = -1;
+    if (item >= 0 || inBox)
+    {
+        if (armed >= 0 && armed == item) SelectResolution(item, true);
+        return true;
+    }
+    return false;
 }
 
 void SystemWindow::Layout()
@@ -501,7 +595,6 @@ void SystemWindow::Render()
     }
 
     for (auto& b : checks_) b->Render();
-    for (auto& b : resChecks_) b->Render();
     if (launcherCheck_) launcherCheck_->Render();
 
     // 多开外壳标签（背景图没有这块文字，自己画；和 10 个开关同一套字色）
@@ -514,26 +607,9 @@ void SystemWindow::Render()
         TextRender::Get().Draw("多开外壳", windowX + 302, windowY + 82, lab);
     }
 
-    // 分辨率单选标签：背景图底部是空白区，不会和自带文字标签重叠
+    // 分辨率下拉框（含「分辨率」标题 + 展开的列表）：放在最后画，展开的列表才能盖住上面的开关
     //   移动端整行不显示（改窗口尺寸对手机没意义，那一行改成 边距调节 / 退出游戏 两个按钮）
-    if (!ui::IsMobileUI())
-    {
-        TextStyle head;
-        head.size = 14;
-        head.bold = true;
-        head.color = SDL_Color{ 187, 165, 75, 255 };
-        head.shadow = true;
-        head.alpha = 255;
-        TextRender::Get().Draw("分辨率", windowX + 30, windowY + 356, head);
-
-        TextStyle lab = head;
-        lab.bold = false;
-        lab.color = SDL_Color{ 240, 230, 190, 255 };
-        for (int i = 0; i < 3 && i < (int)resChecks_.size(); ++i)
-            TextRender::Get().Draw(kResolutionText[i],
-                                   windowX + kResolutionX[i] + 34,
-                                   windowY + 357, lab);
-    }
+    if (!ui::IsMobileUI()) RenderResolutionDrop();
 
     // ---- 退出游戏按钮（本工程新增；背景图这块是空白，底/边框/文字自己画）----
     if (quitRect_.w > 0 && onQuit_)
@@ -600,9 +676,19 @@ bool SystemWindow::HandleEvent(const SDL_Event& e)
         mx = e.motion.x; my = e.motion.y;
     }
 
+    // ---- 分辨率下拉框：优先处理（列表展开时它盖在开关上面，点列表不能顺带点开关）----
+    if (HandleResolutionDrop(e, mx, my))
+    {
+        // 展开态下的悬停仍要更新其它控件的高亮？不必：列表已经把这一片盖住了
+        if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT)
+        {
+            lastClickId_ = 40; lastClickTick_ = SDL_GetTicks();
+        }
+        return true;
+    }
+
     if (closeBtn_) consumed |= closeBtn_->HandleEventAt(e, mx, my);
     for (auto& b : checks_) consumed |= b->HandleEventAt(e, mx, my);
-    for (auto& b : resChecks_) consumed |= b->HandleEventAt(e, mx, my);
     if (launcherCheck_) consumed |= launcherCheck_->HandleEventAt(e, mx, my);
 
     // ---- 退出游戏按钮（必须放在下面「窗口内空白左键吃掉」之前）----
@@ -688,5 +774,132 @@ bool SystemWindow::HandleEvent(const SDL_Event& e)
         consumed = true;
     }
 
+    // 鼠标路径真正点中某个控件的时刻：手指兜底靠它判断"这一下已经被鼠标路径处理过了"，
+    //   否则安卓（触摸→鼠标合成完整）会一次点击触发两遍（最明显就是退出游戏按钮/复选框）。
+    if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT && consumed && IsInWindow(mx, my))
+    {
+        const int id = HitControl(mx, my);
+        if (id >= 0) { lastClickId_ = id; lastClickTick_ = SDL_GetTicks(); }
+    }
+
     return consumed;
+}
+
+// ==================== 手指点击兜底（iOS / 安卓） ====================
+// 背景：iOS 真机上 SDL 的触摸→鼠标合成常常只发 MOUSEBUTTONDOWN 不发 UP，
+//   而本窗所有按钮都是"抬起才触发"（对齐 lua 按钮:左键弹起）。
+//   结果就是「边距调节」/复选框/退出 在手机上怎么点都没反应；
+//   更糟的是基类把手指点一下当成"双击关窗"的第一下，第二次点直接把窗口关掉。
+//   这里让落在控件上的手指自己走一遍：按下记账 → 抬起登记 → Update 里延迟执行。
+
+int SystemWindow::HitControl(int mx, int my) const
+{
+    auto inRect = [&](const SDL_Rect& r) {
+        return r.w > 0 && mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h;
+    };
+    if (mobileRect_.w > 0 && onMobileLayout_ && inRect(mobileRect_)) return 10;
+    if (quitRect_.w   > 0 && onQuit_         && inRect(quitRect_))   return 11;
+    // 分辨率下拉框：展开时列表在最上层，先于下面的开关判定
+    if (resOpen_)
+    {
+        const int it = ResItemAt(mx, my);
+        if (it >= 0) return 60 + it;
+    }
+    if (resBox_.w > 0 && inRect(resBox_)) return 40;
+    for (size_t i = 0; i < checks_.size(); ++i)
+        if (checks_[i] && checks_[i]->HitTest(mx, my)) return 20 + (int)i;
+    if (launcherCheck_ && launcherCheck_->HitTest(mx, my)) return 50;
+    if (closeBtn_ && closeBtn_->HitTest(mx, my)) return 30;
+    if (inRect(sliderRect_)) return 31;
+    return -1;
+}
+
+void SystemWindow::FireControl(int id)
+{
+    if (id == 10) { if (onMobileLayout_) onMobileLayout_(); return; }
+    if (id == 11) { if (onQuit_) onQuit_(); return; }
+    if (id == 30) { Close(); return; }
+    if (id == 31) return;                       // 滑块：手指拖动里已经实时生效
+    if (id >= 20 && id < 30)
+    {
+        const int i = id - 20;
+        if (i < (int)checks_.size() && checks_[i])
+            checks_[i]->SetSelected(!checks_[i]->Selected(), true);   // fire=true → 走 OnToggle 同一入口
+        return;
+    }
+    if (id == 40) { resOpen_ = !resOpen_; resArm_ = -1; return; }          // 展开/收起下拉框
+    if (id >= 60 && id < 60 + kResCount) { SelectResolution(id - 60, true); return; }
+    if (id == 50 && launcherCheck_) { OnToggleLauncher(!launcherCheck_->Selected()); return; }
+}
+
+void SystemWindow::SetSliderValueFromX(int mx)
+{
+    const int rel = mx - (sliderRect_.x + 3);
+    SetSliderValue(rel * 127 / std::max(1, sliderRect_.w - 10));
+}
+
+bool SystemWindow::HandleFingerDrag(const SDL_Event& e, int screenW, int screenH)
+{
+    if (!IsOpen() || screenW <= 0 || screenH <= 0) return false;
+
+    const int x = (int)(e.tfinger.x * (float)screenW + 0.5f);
+    const int y = (int)(e.tfinger.y * (float)screenH + 0.5f);
+
+    if (e.type == SDL_FINGERDOWN)
+    {
+        fingerBtn_    = -1;
+        fingerPendBtn_ = -1;
+        const int id = HitControl(x, y);
+        if (id >= 0)
+        {
+            fingerBtn_    = id;
+            fingerStartX_ = x;
+            fingerStartY_ = y;
+            if (id == 31) SetSliderValueFromX(x);        // 滑块：按下就跳到手指位置
+            return true;                                  // 吃掉：别让基类判双击关窗/开始拖窗
+        }
+        return UIWindow::HandleFingerDrag(e, screenW, screenH);
+    }
+
+    if (e.type == SDL_FINGERMOTION && fingerBtn_ >= 0)
+    {
+        const int dx = x - fingerStartX_;
+        const int dy = y - fingerStartY_;
+        if (dx > -20 && dx < 20 && dy > -20 && dy < 20)
+        {
+            if (fingerBtn_ == 31) SetSliderValueFromX(x);
+            return true;                                  // 还在"点一下"的容差内
+        }
+        fingerBtn_ = -1;                                  // 拖走了：放弃点击，交回基类挪窗
+        return UIWindow::HandleFingerDrag(e, screenW, screenH);
+    }
+
+    if (e.type == SDL_FINGERUP && fingerBtn_ >= 0)
+    {
+        const int id = fingerBtn_;
+        fingerBtn_ = -1;
+        if (id == 31) return true;                        // 滑块不用再触发一次
+        if (HitControl(x, y) == id)
+        {
+            fingerPendBtn_ = id;
+            fingerUpTick_  = SDL_GetTicks();
+            if (fingerUpTick_ == 0) fingerUpTick_ = 1;
+        }
+        return true;
+    }
+
+    return UIWindow::HandleFingerDrag(e, screenW, screenH);
+}
+
+void SystemWindow::Update()
+{
+    if (!IsOpen() || fingerPendBtn_ < 0) return;
+    const Uint32 now = SDL_GetTicks();
+    if (now - fingerUpTick_ < 150) return;      // 先给"触摸→鼠标"合成的那条路 150ms
+    const int id = fingerPendBtn_;
+    fingerPendBtn_ = -1;
+    // 鼠标路径刚刚已经点过同一个控件（安卓的合成是完整的）→ 不重复执行
+    if (lastClickId_ == id && (now - lastClickTick_) < 600) return;
+    Log("[SYS] 手指兜底触发控件 id=%d（鼠标路径没处理这一下）\n", id);
+    FireControl(id);
 }

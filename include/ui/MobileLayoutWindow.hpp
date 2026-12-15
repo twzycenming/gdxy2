@@ -9,12 +9,14 @@
 //   [边距页]（原有功能，行为不变）
 //     拖动滑块，调整两侧 UI 与屏幕边缘的距离（主界面和战斗界面同时生效）
 //     滑块值 = 该侧控件离屏幕边缘的总距离（0..120 px），写 gdxy2.ini [MobileUI]
-//   [站位微调页]（2026-12-14 新增）
-//     7 个滑块调战斗 30 格站位（lua 位置.lua 公式的参数）：
-//       缩放% / X偏移 / Y偏移 / 横步 / 竖步 / 排横移 / 排竖移
-//     默认 = lua 原值（100/0/0/40/80/100/45）；拖动实时生效（战斗每帧重算布局），
-//     松手/保存/退出 写 gdxy2.ini [BattleLayout]，下次启动读回。
-//     调好后把面板上 7 个数值（截图或抄录）交给开发做最终固化。
+//   [站位微调页]（2026-12-15 重构，几何 1:1 迁自 无调用资源\站位微调程序.py）
+//     5 个滑块，口径和那个 Python 工具完全一致（画布宽度/高度两个控件按要求排除，屏幕自己决定画布）：
+//       斜线角度(0.1°) / 每节长度 / 中间水平间距 / 整体水平偏移 / 整体垂直偏移
+//     ★ 第 5 点 = 每条斜线的底部锚点 = 不动：改角度/改节长只让 1~4 号位绕它转，
+//       锚点本身一格都不挪；只有「中间水平间距」（两组对称推）和「偏移」会平移它。
+//     默认 = 2026-12-15 真机微调采纳值（52.1° / 132 / 486 / -51 / -99），
+//     拖动实时生效（战斗每帧重算布局），松手/保存/退出 写 gdxy2.ini [BattleLayout]。
+//     调好后把面板上 5 个数值（截图或抄录）交给开发做最终固化。
 //
 //  PC：ui::IsMobileUI() 为 false，本界面永远不会被打开，坐标行为不变。
 //
@@ -83,7 +85,9 @@ public:
 
         const int ph = PanelH();
         // 面板底：深色半透明 + 金色 1px 边框（和参考图一致）
-        UiDraw::Fill(renderer, windowX, windowY, kPanelW, ph, 14, 12, 10, 236);
+        //   站位页调的是「身后的战斗站位」，所以更透一点，能直接看到拖动后的效果
+        const Uint8 bgA = (page_ == 1) ? 196 : 236;
+        UiDraw::Fill(renderer, windowX, windowY, kPanelW, ph, 14, 12, 10, bgA);
         UiDraw::Frame(renderer, windowX, windowY, kPanelW, ph, 120, 96, 48, 255);
 
         TextStyle title;
@@ -108,19 +112,19 @@ public:
         }
         else
         {
-            TextRender::Get().DrawIn("战斗站位微调（默认=lua原值，拖动实时生效）",
+            TextRender::Get().DrawIn("战斗站位微调（第5点固定，拖动实时生效）",
                                      SDL_Rect{ windowX, windowY + 8, kPanelW, 20 }, title);
             // 汇总行：调好后截图这一行 + 各滑块值即可交给开发固化
             char sum[128];
-            snprintf(sum, sizeof(sum), "缩放%d%% X%+d Y%+d 横步%d 竖步%d 排横%d 排竖%d",
-                     bVal_[0], bVal_[1], bVal_[2], bVal_[3], bVal_[4], bVal_[5], bVal_[6]);
+            snprintf(sum, sizeof(sum), "角度%.1f° 节长%d 间距%d 偏移%d,%d",
+                     bVal_[0] / 10.0, bVal_[1], bVal_[2], bVal_[3], bVal_[4]);
             TextStyle sub = title;
             sub.size   = 12;
             sub.bold   = false;
             sub.color  = SDL_Color{ 150, 200, 170, 255 };
             TextRender::Get().DrawIn(sum, SDL_Rect{ windowX, windowY + 28, kPanelW, 18 }, sub);
-            static const char* kLab[7] = { "缩放", "X偏移", "Y偏移", "横步", "竖步", "排横移", "排竖移" };
-            for (int i = 0; i < 7; ++i) DrawRow(i, kLab[i], bVal_[i]);
+            static const char* kLab[5] = { "角度", "节长", "间距", "水平", "垂直" };
+            for (int i = 0; i < 5; ++i) DrawRow(i, kLab[i], bVal_[i]);
         }
 
         const auto btns = Buttons();
@@ -230,7 +234,8 @@ private:
     // 按钮 id：0=重置 1=退出 2=去站位页 3=去边距页 4=保存
     struct Btn { SDL_Rect r; int id; };
 
-    int PanelH() const { return page_ == 0 ? 152 : 322; }
+    static int PageH(int page) { return page == 0 ? 152 : 240; }
+    int PanelH() const { return PageH(page_); }
 
     void CenterOnScreen(int sw, int sh)
     {
@@ -294,7 +299,7 @@ private:
     void CenterKeep()
     {
         const int cx = windowX + kPanelW / 2;
-        const int cy = windowY + (page_ == 0 ? 322 : 152) / 2;  // 换页前的中心
+        const int cy = windowY + PageH(1 - page_) / 2;  // 换页前那一页的高度
         windowX = cx - kPanelW / 2;
         windowY = cy - PanelH() / 2;
     }
@@ -307,7 +312,7 @@ private:
         return mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h;
     }
 
-    int TrackCount() const { return page_ == 0 ? 2 : 7; }
+    int TrackCount() const { return page_ == 0 ? 2 : 5; }
 
     SDL_Rect TrackRect(int i) const
     {
@@ -332,8 +337,10 @@ private:
     void RangeOf(int track, int& lo, int& hi) const
     {
         if (page_ == 0) { lo = 0; hi = kMaxMargin; return; }
-        static const int kLo[7] = { 30, -300, -300, 0, 0, 0, 0 };
-        static const int kHi[7] = { 150, 300, 300, 100, 160, 200, 100 };
+        // 和站位微调程序.py 的 specs 一致（角度按 0.1° 存整数，其余整数 px）；
+        // 工具的「画布宽度/高度」两个控件按要求排除，屏幕自己决定画布
+        static const int kLo[5] = { 50, 20, 100, -500, -300 };
+        static const int kHi[5] = { 850, 180, 1600, 500, 300 };
         lo = kLo[track]; hi = kHi[track];
     }
 
@@ -375,8 +382,8 @@ private:
     void SyncBattleFromGlobal()
     {
         const BattleLayoutAdj& a = BattleLayoutAdjust();
-        bVal_[0] = a.scalePct; bVal_[1] = a.ox; bVal_[2] = a.oy;
-        bVal_[3] = a.sx;       bVal_[4] = a.sy; bVal_[5] = a.rx; bVal_[6] = a.ry;
+        bVal_[0] = a.angleTenths; bVal_[1] = a.step; bVal_[2] = a.gap;
+        bVal_[3] = a.ox;          bVal_[4] = a.oy;
     }
 
     void ApplyMargin()
@@ -388,8 +395,8 @@ private:
     void ApplyBattle()
     {
         BattleLayoutAdj& a = BattleLayoutAdjust();
-        a.scalePct = bVal_[0]; a.ox = bVal_[1]; a.oy = bVal_[2];
-        a.sx = bVal_[3];       a.sy = bVal_[4]; a.rx = bVal_[5]; a.ry = bVal_[6];
+        a.angleTenths = bVal_[0]; a.step = bVal_[1]; a.gap = bVal_[2];
+        a.ox = bVal_[3];          a.oy   = bVal_[4];
         if (onApplyBattle) onApplyBattle();
     }
 
@@ -409,9 +416,9 @@ private:
         }
         else
         {
-            const BattleLayoutAdj d;   // 默认 = lua 原值
-            bVal_[0] = d.scalePct; bVal_[1] = d.ox; bVal_[2] = d.oy;
-            bVal_[3] = d.sx;       bVal_[4] = d.sy; bVal_[5] = d.rx; bVal_[6] = d.ry;
+            const BattleLayoutAdj d;   // 默认 = 2026-12-15 真机微调采纳值（52.1°/132/486/-51/-99）
+            bVal_[0] = d.angleTenths; bVal_[1] = d.step; bVal_[2] = d.gap;
+            bVal_[3] = d.ox;          bVal_[4] = d.oy;
             ApplyBattle();
         }
         Save();
@@ -421,6 +428,7 @@ private:
     void DrawRow(int i, const char* label, int val)
     {
         const SDL_Rect t = TrackRect(i);
+        const bool angleRow = (page_ == 1 && i == 0);   // 角度按 0.1° 显示
 
         TextStyle lab;
         lab.size   = 14;
@@ -429,19 +437,28 @@ private:
         lab.shadow = true;
         TextRender::Get().DrawIn(label, SDL_Rect{ windowX + 18, t.y - 2, 52, 18 }, lab);
 
-        char buf[16];
-        snprintf(buf, sizeof(buf), "%d", val);
+        char buf[24];
+        if (angleRow) snprintf(buf, sizeof(buf), "%.1f°", val / 10.0);
+        else          snprintf(buf, sizeof(buf), "%d", val);
         TextStyle num = lab;
         num.bold  = false;
         num.size  = 13;
         num.color = SDL_Color{ 150, 200, 170, 255 };
-        TextRender::Get().DrawIn(buf, SDL_Rect{ windowX + 70, t.y - 1, 38, 18 }, num);
+        TextRender::Get().DrawIn(buf, SDL_Rect{ windowX + 66, t.y - 1, 44, 18 }, num);
 
         int lo = 0, hi = 0;
         RangeOf(i, lo, hi);
-        char lob[16], hib[16];
-        snprintf(lob, sizeof(lob), "%d", lo);
-        snprintf(hib, sizeof(hib), "%d", hi);
+        char lob[24], hib[24];
+        if (angleRow)
+        {
+            snprintf(lob, sizeof(lob), "%.1f", lo / 10.0);
+            snprintf(hib, sizeof(hib), "%.1f", hi / 10.0);
+        }
+        else
+        {
+            snprintf(lob, sizeof(lob), "%d", lo);
+            snprintf(hib, sizeof(hib), "%d", hi);
+        }
         TextStyle side = lab;
         side.bold  = false;
         side.size  = 11;
@@ -499,7 +516,9 @@ private:
     int  page_ = 0;          // 0=边距页 1=站位微调页
     int  leftVal_  = 0;
     int  rightVal_ = 0;
-    int  bVal_[7]  = { 100, 0, 0, 40, 80, 100, 45 };
+    // 站位页 5 个值：角度(0.1°) / 节长 / 间距 / 水平偏移 / 垂直偏移
+    //   初值跟 BattleLayoutAdj 的默认值一致（真机微调采纳值），打开时会 SyncBattleFromGlobal 覆盖
+    int  bVal_[5]  = { 521, 132, 486, -51, -99 };
 
     int  dragTrack_  = -1;     // 鼠标/触摸正在拖的滑块
     int  fingerTrack_ = -1;    // iOS 手指正在拖的滑块

@@ -5716,21 +5716,20 @@ std::function<void()> openDivineFn;
         //   松手/保存/重置/退出 落 gdxy2.ini [BattleLayout]，下次启动读回。
         mobileLayoutWindow.onApplyBattle = []() {
             const BattleLayoutAdj& a = BattleLayoutAdjust();
-            Log("[MOBILE] 站位微调 缩放=%d%% X=%+d Y=%+d 横步=%d 竖步=%d 排横=%d 排竖=%d\n",
-                a.scalePct, a.ox, a.oy, a.sx, a.sy, a.rx, a.ry);
+            Log("[MOBILE] 站位微调 角度=%.1f° 节长=%d 间距=%d 偏移=%+d/%+d\n",
+                a.angleTenths / 10.0, a.step, a.gap, a.ox, a.oy);
         };
         mobileLayoutWindow.onSaveBattle = []() {
             const BattleLayoutAdj& a = BattleLayoutAdjust();
             bool ok = true;
-            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "ScalePct", a.scalePct) && ok;
-            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "OffsetX",  a.ox) && ok;
-            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "OffsetY",  a.oy) && ok;
-            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "StepX",    a.sx) && ok;
-            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "StepY",    a.sy) && ok;
-            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "RowX",     a.rx) && ok;
-            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "RowY",     a.ry) && ok;
-            Log("[MOBILE] 站位写入 gdxy2.ini [BattleLayout] 缩放=%d%% X=%+d Y=%+d 横步=%d 竖步=%d 排横=%d 排竖=%d → %s\n",
-                a.scalePct, a.ox, a.oy, a.sx, a.sy, a.rx, a.ry, ok ? "成功" : "失败");
+            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "AngleTenths", a.angleTenths) && ok;
+            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "Step",        a.step) && ok;
+            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "Gap",         a.gap) && ok;
+            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "OffsetX",     a.ox) && ok;
+            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "OffsetY",     a.oy) && ok;
+            Log("[MOBILE] 站位写入 gdxy2.ini [BattleLayout] 角度=%.1f° 节长=%d 间距=%d "
+                "偏移=%+d/%+d → %s\n",
+                a.angleTenths / 10.0, a.step, a.gap, a.ox, a.oy, ok ? "成功" : "失败");
         };
         if (ui::IsMobileUI())
         {
@@ -7481,9 +7480,11 @@ std::function<void()> openDivineFn;
 
         // 实机截图自检：GDXY2_SYSOPEN=1 启动即打开系统窗（正常启动无影响）
         if (getenv("GDXY2_SYSOPEN")) ToggleSystem();
-        // 分辨率自检：GDXY2_SYSRES=0/1/2 直接走系统窗单选按钮的同一入口
+        // 分辨率自检：GDXY2_SYSRES=0..4 直接走系统窗下拉框的同一入口
         if (const char* res = getenv("GDXY2_SYSRES"))
             systemWindow.SelectResolutionForTest(atoi(res));
+        // 下拉框自检：GDXY2_SYSDROP=1 打开就把列表展开（截图核对，验证 1024x768/1366x768 能选到）
+        if (getenv("GDXY2_SYSDROP")) systemWindow.SetResOpenForTest(true);
         // 多开外壳自检：GDXY2_SYSLAUNCH=0/1 走系统窗「多开外壳」复选框的同一入口
         if (const char* sl = getenv("GDXY2_SYSLAUNCH"))
             systemWindow.SetLauncherForTest(atoi(sl) != 0);
@@ -10551,8 +10552,9 @@ std::function<void()> openDivineFn;
             }
         };
         auto FirstAliveEnemyPos = [&]() -> int {
+            // 孩子不可被攻击：自动战斗选目标必须跳过，否则会一直对着孩子交指令、白打空转
             for (auto& u : battleField.Units())
-                if (u.enemy && u.alive) return u.pos;
+                if (u.enemy && u.alive && !u.isChild) return u.pos;
             return 0;
         };
         // lua 战场层.lua:234
@@ -10732,13 +10734,25 @@ std::function<void()> openDivineFn;
         std::vector<int>         enemyPetShapes;     // 本场逐只召唤兽外形（与敌方本体同序）
         std::vector<int>         dbgSkillPool;       // A 键调试：假人本体/召唤兽可用的法术（万寿山怪组技能池）
         // A 键调试：外形 → 种族/性别 → 师门技能（人 混/冰/睡、魔 震慑/加攻、仙 雷火水风、鬼 遗忘/三尸）。
-        //   角色外形 1..24 每 6 个一族：1-6 人 / 7-12 魔 / 13-18 仙 / 19-24 鬼，前 3 男后 3 女。
-        //   外形直接决定用哪套技能，模型与技能就跟着种族对上了。
-        auto dbgSkillsOfShape = [](int shape) -> std::vector<int> {
+        //   角色外形 24 个：1..6 人 / 7..12 魔 / 13..18 仙 / 60..65 鬼（前 3 男后 3 女）。
+        //   ★ 鬼族外形 id 是 60..65，不是 19..24 —— 19..24 在资源里根本不是角色外形，
+        //     以前按 (外形-1)/6 分组会把 19..24 当成鬼族，外形却是别的东西，
+        //     于是出现"人族造型放鬼族法术"（A 键调试里的假人4）。
+        auto raceOfShape = [](int shape) -> int {          // 1人 2魔 3仙 4鬼，0=不是角色外形
+            if (shape >= 1  && shape <= 6)  return 1;
+            if (shape >= 7  && shape <= 12) return 2;
+            if (shape >= 13 && shape <= 18) return 3;
+            if (shape >= 60 && shape <= 65) return 4;
+            return 0;
+        };
+        auto dbgSkillsOfShape = [&raceOfShape](int shape) -> std::vector<int> {
             std::vector<int> out;
-            if (shape < 1 || shape > 24) return out;
-            const int race = (shape - 1) / 6 + 1;
-            const int sex  = (((shape - 1) % 6) < 3) ? 1 : 2;
+            const int race = raceOfShape(shape);
+            if (race <= 0) return out;
+            const int sex  = ([&]() -> int {                   // 每族前 3 男后 3 女
+                if (shape >= 60) return ((shape - 60) < 3) ? 1 : 2;
+                return (((shape - 1) % 6) < 3) ? 1 : 2;
+            })();
             const std::vector<std::string> names = NewbieQuest::SkillSetOf(race, sex);
             for (size_t i = 0; i < names.size(); ++i) {
                 const SkillDef* sd = FindSkillByName(names[i].c_str());
@@ -11224,24 +11238,29 @@ std::function<void()> openDivineFn;
                         //   本体 11..15 + 召唤兽 16..20 各 5 个；孩子 26..30 仍是 400/420，不替换。
                         //   外形池：本图 Player 类假人的 id + 角色外形 1..24 里能加载的，
                         //   再按「人/魔/仙/鬼」四族交错取，保证 10 个对象有不同模型、也覆盖四个种族。
-                        std::vector<int> byRace[4];        // 0 人(1-6) / 1 魔(7-12) / 2 仙(13-18) / 3 鬼(19-24)
+                        std::vector<int> byRace[4];        // 0 人(1-6) / 1 魔(7-12) / 2 仙(13-18) / 3 鬼(60-65)
+                        // 24 个角色外形 id：1..18 + 60..65（19..24 不是角色外形，不能拿来当假人）
+                        static const int kAvatarShapes[24] = {
+                            1,2,3,4,5,6, 7,8,9,10,11,12, 13,14,15,16,17,18, 60,61,62,63,64,65
+                        };
+                        auto pushShape = [&byRace, &raceOfShape](int sid) {
+                            const int race = raceOfShape(sid);
+                            if (race <= 0) return;
+                            std::vector<int>& v = byRace[race - 1];
+                            for (size_t k = 0; k < v.size(); ++k) if (v[k] == sid) return;
+                            v.push_back(sid);
+                        };
                         for (auto& n : npcList) {
                             if (n.type != NpcType::Player || n.remotePlayer) continue;
-                            const int sid = n.id;
-                            if (sid < 1 || sid > 24) continue;
-                            std::vector<int>& v = byRace[(sid - 1) / 6];
-                            bool dup = false;
-                            for (size_t k = 0; k < v.size(); ++k) if (v[k] == sid) { dup = true; break; }
-                            if (!dup) v.push_back(sid);
+                            pushShape(n.id);               // 地图上的假人（只收真是角色外形的 id）
                         }
                         // standOnly 探测走共享 stand 缓存，代价很小；只补到每族够用就停
-                        for (int sid = 1; sid <= 24; ++sid) {
-                            std::vector<int>& v = byRace[(sid - 1) / 6];
-                            bool dup = false;
-                            for (size_t k = 0; k < v.size(); ++k) if (v[k] == sid) { dup = true; break; }
-                            if (dup) continue;
+                        for (int i = 0; i < 24; ++i) {
+                            const int sid = kAvatarShapes[i];
+                            if (raceOfShape(sid) <= 0) continue;
+                            if (byRace[raceOfShape(sid) - 1].size() >= 2) continue;   // 每族两只够用
                             HeroAnim probe;
-                            if (probe.LoadFromMemory(renderer, sid, true) && probe.loaded) v.push_back(sid);
+                            if (probe.LoadFromMemory(renderer, sid, true) && probe.loaded) pushShape(sid);
                         }
                         std::vector<int> dummy;            // 四族轮流取，尽量让相邻两只不同种族/不同模型
                         for (int round = 0; (int)dummy.size() < 10; ++round) {
@@ -11254,7 +11273,11 @@ std::function<void()> openDivineFn;
                             }
                             if (!any) break;
                         }
-                        if (dummy.empty()) dummy.push_back(heroBaseShape > 0 ? heroBaseShape : 16);
+                        if (dummy.empty() && heroBaseShape > 0 && raceOfShape(heroBaseShape) > 0)
+                            dummy.push_back(heroBaseShape);
+                        if (dummy.empty()) {
+                            Log("[BATTLE] A 键调试编队：找不到可用的角色外形，跳过假人编队\n");
+                        }
 
                         shapes.clear();
                         for (int i = 0; i < 5; ++i) shapes.push_back(dummy[i % dummy.size()]);
@@ -11287,21 +11310,24 @@ std::function<void()> openDivineFn;
                         }
                         Log("[BATTLE] A 键调试编队 敌方本体=5 召唤兽=5（假人模型外形池 %d 个，技能池 %d 个，孩子仍 400/420）\n",
                             (int)dummy.size(), (int)dbgSkillPool.size());
-                        {   // 外形 → 种族 明细（人 1-6 / 魔 7-12 / 仙 13-18 / 鬼 19-24；每族前 3 男后 3 女）
+                        {   // 外形 → 种族 明细（人 1-6 / 魔 7-12 / 仙 13-18 / 鬼 60-65；每族前 3 男后 3 女）
                             static const char* kRaceName[4] = { "人", "魔", "仙", "鬼" };
                             std::string detail;
                             for (size_t i = 0; i < shapes.size(); ++i) {
                                 const int sh = shapes[i];
-                                const char* rn = (sh >= 1 && sh <= 24) ? kRaceName[(sh - 1) / 6] : "?";
+                                const int rc = raceOfShape(sh);
+                                const char* rn = (rc > 0) ? kRaceName[rc - 1] : "?";
                                 detail += " 本体" + std::to_string(11 + (int)i) + "=" + std::to_string(sh) + rn;
-                                const std::vector<std::string> nm =
-                                    (sh >= 1 && sh <= 24) ? NewbieQuest::SkillSetOf((sh - 1) / 6 + 1,
-                                        (((sh - 1) % 6) < 3) ? 1 : 2) : std::vector<std::string>();
-                                if (!nm.empty()) detail += "[" + nm[0] + "]";
+                                const std::vector<int> sk = dbgSkillsOfShape(sh);
+                                if (!sk.empty()) {
+                                    const SkillDef* sd0 = FindSkill(sk[0]);
+                                    if (sd0) detail += "[" + std::string(sd0->name) + "]";
+                                }
                             }
                             for (size_t i = 0; i < enemyPetShapes.size(); ++i) {
                                 const int sh = enemyPetShapes[i];
-                                const char* rn = (sh >= 1 && sh <= 24) ? kRaceName[(sh - 1) / 6] : "?";
+                                const int rc = raceOfShape(sh);
+                                const char* rn = (rc > 0) ? kRaceName[rc - 1] : "?";
                                 detail += " 召唤" + std::to_string(16 + (int)i) + "=" + std::to_string(sh) + rn;
                             }
                             Log("[BATTLE] A 键调试 外形/种族：%s\n", detail.c_str());
@@ -13553,6 +13579,11 @@ std::function<void()> openDivineFn;
                                    ? battleField.SummonSlotPos() : playerPos;
                 for (auto& u : battleField.Units()) {
                     if (!u.alive) continue;
+                    // ★ 孩子（21..30）不进目标列表：lua 里孩子不可被点选/不可被攻击，
+                    //   之前把孩子也灌进 slots_，鼠标/Alt+A 随机目标都会选中孩子，
+                    //   提交出去的指令打在不可选中的孩子身上 = 白打，配合 AllDead 不收孩子
+                    //   就变成"清完怪还打不完"的死循环。
+                    if (u.isChild) continue;
                     int hx = actionPlayer.HomeX(u.pos), hy = actionPlayer.HomeY(u.pos);
                     if (hx <= -1000 || hy <= -1000) continue;
                     BattleMenu::Slot s;
@@ -14428,12 +14459,9 @@ std::function<void()> openDivineFn;
                     if (e.key.keysym.sym == SDLK_1) { ToggleMiniMap();  continue; }  // Alt+1 小地图
                     if (e.key.keysym.sym == SDLK_2) { ToggleWorldMap(); continue; }  // Alt+2 世界地图
                 }
-                if (!inBattle && e.type == SDL_KEYDOWN && e.key.repeat == 0 &&
-                    e.key.keysym.sym == SDLK_F12)
-                {
-                    ToggleGm();
-                    continue;
-                }
+                // F12 已停用：不再用它开 GM 面板（避免误触/误改存档）。
+                //   GM 面板仍可从「ＧＭ 频道口令 QQ371943625」打开，
+                //   自检用的 GDXY2_GMOPEN / GDXY2_GMCLICK 也不受影响。
                 if (e.type == SDL_APP_WILLENTERBACKGROUND) IOS_LOG("[life] 进入后台\n");
                 if (e.type == SDL_APP_DIDENTERFOREGROUND)  IOS_LOG("[life] 回到前台\n");
                 if (e.type == SDL_WINDOWEVENT)
@@ -14520,17 +14548,35 @@ std::function<void()> openDivineFn;
                     //   所有鼠标（左键/右键都吞），自动窗口 battleAutoWindowOpen 也是模态。
                     //   于是战斗中打开的人物属性窗「右键关不掉」，而菜单恰好处于 S_None
                     //   （指令已交、等动画/等下一回合）时右键又能落到 uiManager 关掉 → 时好时坏。
-                    //   这里把「落在已开界面窗口矩形内的鼠标按下」先交给 uiManager：
-                    //   窗口吃掉（右键=关窗，UIWindow::HandleEvent 基类）就直接 continue，
-                    //   不再下发战斗菜单/自动窗口；没吃掉就继续按原顺序走（但记 uiTriedEarly
-                    //   避免 7530 再喂一遍造成同一点击的双触发）。
-                    if (e.type == SDL_MOUSEBUTTONDOWN &&
-                        uiManager.IsWindowAt(e.button.x, e.button.y)) {
-                        uiTriedEarly = true;
-                        if (uiManager.HandleEvent(e)) {
-                            Log("[WINDOW] 战斗中窗口优先：btn=%d at (%d,%d) 由界面窗口处理\n",
-                                e.button.button, e.button.x, e.button.y);
-                            continue;
+                    //
+                    //   ★ 2026-12-15 补：原来这里只把「鼠标按下」提前喂给 uiManager，抬起/移动
+                    //   仍然落到下面的战斗菜单 —— 而菜单开着时 BattleMenu::HandleEvent 一律
+                    //   return true（MOUSEMOTION 也吃），于是「按下」被窗口收走、「抬起」被菜单
+                    //   吞掉，任何靠"抬起才触发"的控件（系统设置窗里的复选框/边距调节/退出、
+                    //   边距窗里的滑块和按钮）在战斗里全都点不动。
+                    //   现在 按下 / 抬起 / 移动 三种都先给窗口层：
+                    //     指针落在已开窗口上（或正拖着某个窗口的滑块）→ 由窗口层独占，直接 continue；
+                    //     窗口不认领就照原顺序继续走（uiTriedEarly 置位，避免下面重复喂一遍）。
+                    {
+                        int px = -1, py = -1;
+                        bool hasPt = true;
+                        if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) {
+                            px = e.button.x; py = e.button.y;
+                        } else if (e.type == SDL_MOUSEMOTION) {
+                            px = e.motion.x; py = e.motion.y;
+                        } else {
+                            hasPt = false;
+                        }
+                        const bool overWindow = hasPt &&
+                            (uiManager.IsWindowAt(px, py) || uiManager.HasMouseCapture());
+                        if (overWindow) {
+                            uiTriedEarly = true;
+                            if (uiManager.HandleEvent(e)) {
+                                if (e.type == SDL_MOUSEBUTTONDOWN)
+                                    Log("[WINDOW] 战斗中窗口优先：btn=%d at (%d,%d) 由界面窗口处理\n",
+                                        e.button.button, px, py);
+                                continue;
+                            }
                         }
                     }
                     // 右下角「自动」按钮：lua 战场层.lua:222 / 战斗_自动窗口.lua:35
@@ -14543,25 +14589,58 @@ std::function<void()> openDivineFn;
                         battleAutoWindowOpen = true;   // 按钮 OnClick 已在 Ensure 里绑好
                         continue;
                     }
-                    // 自动窗口是模态小窗：打开时先吃掉鼠标，避免点到底下的战斗菜单/地图
+                    // 自动窗口（150x95，屏幕中下）：只有窗口自己那一小块是模态。
+                    //   ★ 原来这里对「按下/抬起/移动」一律 continue —— 等于整屏模态：
+                    //   只要这个窗口开着（点过一次右下角「自动」它就一直在，战斗结束也不关），
+                    //   右侧指令菜单按钮、右上人物头像、底部按钮行 全都收不到鼠标，
+                    //   只有进入战斗段之前就处理完的左下聊天框还能点。
+                    //   现在：窗口矩形内按坐标判「取消/自动」并吃掉，矩形外一律放行，
+                    //   顺手把窗口收起来（lua 的自动窗口是设置窗，不该长期挡住操作）。
                     if (battleAutoWindowOpen) {
                         const int wx = SCREEN_W / 2 - 75;
                         const int wy = SCREEN_H - 150;
-                        if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
-                            const int mx = e.button.x, my = e.button.y;
-                            if (mx >= wx + 30 && mx < wx + 60 && my >= wy + 70 && my < wy + 92) {
-                                battleAutoOn = false;
-                                battleAutoWindowOpen = false;
-                                battleAutoBtn.SetSelected(false);
-                                Log("[AUTO] 取消自动\n");
-                            } else if (mx >= wx + 90 && mx < wx + 120 && my >= wy + 70 && my < wy + 92) {
-                                // lua：自动按钮.左键弹起 → __rpc:角色_战斗自动(true)
-                                //   与右侧按钮共用同一份“立即开启”逻辑
-                                EnableBattleAuto();
+                        const bool inAutoWin = (amx >= wx && amx < wx + 150 &&
+                                                amy >= wy && amy < wy + 95);
+                        if (inAutoWin) {
+                            if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
+                                const int mx = e.button.x, my = e.button.y;
+                                if (mx >= wx + 30 && mx < wx + 60 && my >= wy + 70 && my < wy + 92) {
+                                    battleAutoOn = false;
+                                    battleAutoWindowOpen = false;
+                                    battleAutoBtn.SetSelected(false);
+                                    Log("[AUTO] 取消自动\n");
+                                } else if (mx >= wx + 90 && mx < wx + 120 && my >= wy + 70 && my < wy + 92) {
+                                    // lua：自动按钮.左键弹起 → __rpc:角色_战斗自动(true)
+                                    //   与右侧按钮共用同一份“立即开启”逻辑
+                                    EnableBattleAuto();
+                                }
                             }
+                            if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP ||
+                                e.type == SDL_MOUSEMOTION) {
+                                continue;
+                            }
+                        } else if (e.type == SDL_MOUSEBUTTONDOWN) {
+                            battleAutoWindowOpen = false;
+                            Log("[AUTO] 点窗口外 (%d,%d) → 收起自动窗口（不再整屏吞事件）\n",
+                                e.button.x, e.button.y);
+                            // 不 continue：这一下照常落到下面的 HUD / 指令菜单
                         }
-                        if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP ||
-                            e.type == SDL_MOUSEMOTION) {
+                    }
+                    // ── 界面层（HUD）优先 ───────────────────────────────────
+                    //   lua 里 状态栏（右上人物头像 / 左上召唤头像 / BUFF 格）、底部按钮行、
+                    //   表情按钮 都属于「界面层」，战斗时照样可点（点头像开人物/召唤窗）。
+                    //   而下面 BattleMenu::HandleEvent 在自己菜单开着时 return true，把所有鼠标
+                    //   吞掉并 continue —— 玩家回合（60 秒倒计时）里就是「除了左下聊天框，
+                    //   左上/右上/底部按钮全点不动」。
+                    //   这里把「按下/抬起」先交给 gameUI：它只在自己的矩形里认领
+                    //   （40x40 人物头像 / 35x35 召唤头像 / 按钮行 / 表情按钮），
+                    //   没命中就返回 false，照原顺序继续走战斗菜单。
+                    if (!targetUIHidden &&
+                        (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP)) {
+                        if (gameUI.HandleEvent(e)) {
+                            if (e.type == SDL_MOUSEBUTTONDOWN)
+                                Log("[HUD] 战斗中界面层优先：btn=%d at (%d,%d) 由 HUD 处理\n",
+                                    e.button.button, e.button.x, e.button.y);
                             continue;
                         }
                     }
@@ -18422,6 +18501,11 @@ std::function<void()> openDivineFn;
                         }
                     }
                     actionPlayer.SetFullscreenMagic(fullscreenMagic);
+                    // 战斗文字：动作轮到播放时往左下聊天面板写一行（谁对谁用了什么）
+                    actionPlayer.SetSayHandler([](const std::string& line) {
+                        Log("[SAY] %s\n", line.c_str());
+                        ChatBox::Get().AddBattle(line);
+                    });
                     actionPlayer.Play(battleField.TakePending(), &battleField);
                 }
 
@@ -18508,6 +18592,66 @@ std::function<void()> openDivineFn;
                     battleMenu.ClearCommand();
                 }
 #ifdef GDXY2_ENABLE_DEBUG_HOOKS
+                // ---- [自检探针] GDXY2_SLEEPTEST=1：昏睡(201) 受击是否解除 ----
+                //   人族昏睡设定：纯状态技（催眠咒/瞌睡咒/离魂咒/迷魂醉/百日眠）不掉血，
+                //   所以挂上去不会自己解；一旦【真的吃到伤害】（物攻/法术/内丹/反弹/反击/
+                //   隔山/附法/保护替挡）必须立刻解除，且本回合还没出手的话要补一次出手。
+                //   探针口径：第 1 回合给敌方 pos11 挂 3 回合昏睡 → 英雄同一回合物理攻击它，
+                //   之后每回合打印 DbgCtrlOf(11)，正常应该第 2 回合就是 0（无状态）。
+                if (DbgHooks::Enabled() && getenv("GDXY2_SLEEPTEST") && inBattle &&
+                    battleLoad == BattleLoadState::Ready && battleField.MenuWaiting())
+                {
+                    static int stSleep = 0;
+                    static int sleepLogRound = -1;
+                    if (battleField.Round() != sleepLogRound) {
+                        sleepLogRound = battleField.Round();
+                        Log("[SLEEP] ---- round %d 敌 pos11 控制=%d（0=无 3=昏睡）----\n",
+                            battleField.Round(), battleField.DbgCtrlOf(11));
+                    }
+                    if (stSleep == 0) {
+                        battleField.DbgApplyBuff(11, SCTRL_HUNSHUI, 3);
+                        Log("[SLEEP] 挂 3 回合昏睡到 pos11（控制=%d），本回合物理攻击它\n",
+                            battleField.DbgCtrlOf(11));
+                        stSleep = 1;
+                    }
+                    if (!battleField.SummonWaiting()) {
+                        battleField.SubmitCommand(1, 11, 0);
+                        Log("[SLEEP] 英雄物理攻击 pos11\n");
+                    } else {
+                        battleField.SubmitSummonCommand(4, 0, 0);   // 召唤兽防御，别抢伤害
+                        Log("[SLEEP] 召唤兽防御\n");
+                    }
+                }
+                // ---- [自检探针] GDXY2_KILLTEST=1：敌 本体+召唤兽 全清 → 战斗必须结束 ----
+                //   口径：孩子 26..30 恒 alive、不可被攻击、也不参与胜负判定
+                //   （BattleField::AllDead 里 `if (u.isChild) continue;`）。
+                //   探针把敌方所有【非孩子】单位直接置死，随后照常跑回合，
+                //   正常应该在下个回合结束处打出 "[BATTLE] finished at round N"，
+                //   同时孩子仍然 alive —— 这就是"全清就能结束"的直接证据。
+                if (DbgHooks::Enabled() && getenv("GDXY2_KILLTEST") && inBattle &&
+                    battleLoad == BattleLoadState::Ready && battleField.MenuWaiting())
+                {
+                    static bool killed = false;
+                    if (!killed) {
+                        killed = true;
+                        int nKill = 0, nKid = 0;
+                        for (auto& u : battleField.Units()) {
+                            if (!u.enemy) continue;
+                            if (u.isChild) {
+                                ++nKid;
+                                Log("[KILLTEST] 孩子 pos%d %s alive=%d（不参与胜负）\n",
+                                    u.pos, u.name.c_str(), (int)u.alive);
+                                continue;
+                            }
+                            if (!u.alive) continue;
+                            u.hp = 0; u.alive = false;
+                            ++nKill;
+                            Log("[KILLTEST] 击杀 pos%d %s\n", u.pos, u.name.c_str());
+                        }
+                        Log("[KILLTEST] 已清空敌方本体/召唤兽 %d 个，孩子 %d 个仍存活 → 等下回合结束判胜负\n",
+                            nKill, nKid);
+                    }
+                }
                 // ---- [自检] GDXY2_SUMMONTEST=1：召唤兽死亡 → 重新召唤 → 怪物目标是否含新兽 ----
                 //   流程：第 1 个菜单回合把场上召唤兽打死 → 同一菜单提交「召唤」→
                 //   之后每回合英雄物理 + 召唤兽物理，靠 [AI] 随机目标 日志看怪物选谁。
@@ -18593,27 +18737,31 @@ std::function<void()> openDivineFn;
                     } else if (!battleField.SummonWaiting()) {
                         if (!autoHeroSent) {
                             int t = autoHeroTarget;
+                            int k = autoHeroKind;
                             Unit* tu = (t > 0) ? battleField.At(t) : nullptr;
-                            if ((autoHeroKind == 1 || autoHeroKind == 2 ||
-                                 autoHeroKind == 3 || autoHeroKind == 9) &&
-                                (!tu || !tu->enemy || !tu->alive))
+                            const bool isAtk = (k == 1 || k == 2 || k == 3 || k == 9);
+                            if (isAtk && (!tu || !tu->enemy || !tu->alive || tu->isChild))
                                 t = FirstAliveEnemyPos();
-                            battleField.SubmitCommand(autoHeroKind, t, autoHeroSkill);
+                            // 场上已经没有可攻击的敌人（只剩不可选中的孩子）→ 本回合改防御，
+                            //   不再把 target=0 的攻击指令提交进去白打一回合（自动战斗原地空转）
+                            if (isAtk && t <= 0) k = 4;
+                            battleField.SubmitCommand(k, t, isAtk ? autoHeroSkill : 0);
                             autoHeroSent = true;
                             Log("[AUTO] 英雄指令 kind=%d target=%d skill=%d\n",
-                                autoHeroKind, t, autoHeroSkill);
+                                k, t, isAtk ? autoHeroSkill : 0);
                         }
                     } else if (!autoSumSent) {
                         int t = autoSumTarget;
+                        int k = autoSumKind;
                         Unit* tu = (t > 0) ? battleField.At(t) : nullptr;
-                        if ((autoSumKind == 1 || autoSumKind == 2 ||
-                             autoSumKind == 3 || autoSumKind == 9) &&
-                            (!tu || !tu->enemy || !tu->alive))
+                        const bool isAtk = (k == 1 || k == 2 || k == 3 || k == 9);
+                        if (isAtk && (!tu || !tu->enemy || !tu->alive || tu->isChild))
                             t = FirstAliveEnemyPos();
-                        battleField.SubmitSummonCommand(autoSumKind, t, autoSumSkill);
+                        if (isAtk && t <= 0) k = 4;   // 无可攻击目标 → 防御，别白打空转
+                        battleField.SubmitSummonCommand(k, t, isAtk ? autoSumSkill : 0);
                         autoSumSent = true;
                         Log("[AUTO] 召唤兽指令 kind=%d target=%d skill=%d\n",
-                            autoSumKind, t, autoSumSkill);
+                            k, t, isAtk ? autoSumSkill : 0);
                     }
                 }
                 battleField.SetMenuPaused(bagForBattle);   // 道具窗开着 = 菜单倒计时冻结（选药时不抢指令）
@@ -19808,7 +19956,7 @@ std::function<void()> openDivineFn;
                 // ---- 战斗背景 ----
             if (inBattle) {
                 // ---- 按当前窗口尺寸计算站位 ----
-                //   移动端走 lua 的「屏幕中心 + 固定像素」（main 里已算好，见 ComputeBattleLayoutAuto），
+                //   移动端走「四条斜线」现算（站位微调程序.py 的几何 + 站位微调参数），
                 //   PC 仍走原来的 4 档采样表，数值一个不动。
                 ComputeBattleLayoutAuto(SCREEN_W, SCREEN_H, battleLayout);
 #if defined(GDXY2_ANDROID)
@@ -19816,7 +19964,7 @@ std::function<void()> openDivineFn;
                     static int posLogW = -1, posLogH = -1;
                     if (posLogW != SCREEN_W || posLogH != SCREEN_H) {
                         posLogW = SCREEN_W; posLogH = SCREEN_H;
-                        Log("[BATTLE] 站位 lua公式 %dx%d k=%.3f 我方1=(%d,%d) 敌方11=(%d,%d) "
+                        Log("[BATTLE] 站位 四条斜线 %dx%d 缩放=%.3f 我方1=(%d,%d) 敌方11=(%d,%d) "
                             "我方6=(%d,%d) 我孩子21=(%d,%d) 敌孩子26=(%d,%d)\n",
                             SCREEN_W, SCREEN_H, battleLayout.scale,
                             battleLayout.ally[0].x,  battleLayout.ally[0].y,
@@ -19839,25 +19987,24 @@ std::function<void()> openDivineFn;
                 // ---- 战斗背景（lua 战斗_背景.lua：800×600 拼图精灵，按窗口拉伸）----
                 if (battleBgTex) {
                     SDL_Rect bgDst;
-#if defined(GDXY2_ANDROID)
-                    // 移动端：lua 的规则是"背景地图比屏宽就原尺寸不拉伸"，可 800×600 的固定画布
-                    //   在手机这种更宽更矮的屏上，右边会留一条黑、下边还会溢出。这里改成等比放大
-                    //   铺满（cover：按较大倍率放大，多出来的上下裁掉），既不留边也不拉变形。
-                    const int bw = 800, bh = 600;
-                    const float scx = (float)SCREEN_W / (float)bw;
-                    const float scy = (float)SCREEN_H / (float)bh;
-                    const float sc  = (scx > scy) ? scx : scy;
-                    bgDst.w = (int)(bw * sc + 0.5f);
-                    bgDst.h = (int)(bh * sc + 0.5f);
-                    bgDst.x = (SCREEN_W - bgDst.w) / 2;
-                    bgDst.y = (SCREEN_H - bgDst.h) / 2;
-#else
+                    // lua 战斗_背景.lua：800×600 拼图精灵，置拉伸=true 就铺满窗口。
+                    // ★ 这张纹理永远是一张 800×600 的画布（BuildBattleBg 建的就是 800×600），
+                    //   所以 lua 那条「地图比窗口宽 → 不拉伸」的规则搬过来，就变成
+                    //   "窗口 1024/1366 时只画左上 800×600，右边和下边留黑"（1024 下右侧那条黑就是这么来的）。
+                    //   这里统一成：置拉伸 → 直接铺满；不拉伸 → cover（等比放大铺满、多出来的裁掉），
+                    //   640×480 / 800×600 / 1024×768 这些 4:3 窗口正好整屏铺满、一点都不裁。
+                    //   （安卓/iOS 之前单独走的就是这套 cover，现在两端合成一条路径）
                     if (battleBgStretch) {
                         bgDst = { 0, 0, SCREEN_W, SCREEN_H };      // lua 置拉伸(引擎.宽度, 引擎.高度)
                     } else {
-                        bgDst = { 0, 0, 800, 600 };                // lua 没拉伸时精灵在 (0,0) 原尺寸显示
+                        const float scx = (SCREEN_W > 0) ? (float)SCREEN_W / 800.0f : 1.0f;
+                        const float scy = (SCREEN_H > 0) ? (float)SCREEN_H / 600.0f : 1.0f;
+                        const float sc  = (scx > scy) ? scx : scy;
+                        bgDst.w = (int)(800.0f * sc + 0.5f);
+                        bgDst.h = (int)(600.0f * sc + 0.5f);
+                        bgDst.x = (SCREEN_W - bgDst.w) / 2;        // 超出部分左右各裁一半
+                        bgDst.y = (SCREEN_H - bgDst.h) / 2;        // 超出部分上下各裁一半
                     }
-#endif
                     SDL_RenderCopy(renderer, battleBgTex, NULL, &bgDst);
                 } else {
                     // 背景图缺失的兜底（原来那张固定 was）
@@ -21073,16 +21220,14 @@ int main(int argc,char* argv[])
                 IOS_LOG("[safe] 手工微调 左=%+d 右=%+d → 实际内缩 左=%d 右=%d\n",
                         adjL, adjR, ui::SafeLeft(), ui::SafeRight());
             }
-            // 上次「站位微调」存下来的参数（默认 = lua 原值；只移动端读）
+            // 上次「站位微调」存下来的参数（默认 = 站位微调程序.py 的采纳值；只移动端读）
             {
                 BattleLayoutAdj& a = BattleLayoutAdjust();
-                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "ScalePct", &a.scalePct);
-                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "OffsetX",  &a.ox);
-                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "OffsetY",  &a.oy);
-                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "StepX",    &a.sx);
-                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "StepY",    &a.sy);
-                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "RowX",     &a.rx);
-                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "RowY",     &a.ry);
+                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "AngleTenths", &a.angleTenths);
+                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "Step",        &a.step);
+                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "Gap",         &a.gap);
+                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "OffsetX",     &a.ox);
+                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "OffsetY",     &a.oy);
             }
 
             IOS_LOG("[safe] 内缩 左=%d 右=%d 上=%d 下=%d (窗口 %dx%d)\n", pl, pr, pt, pb, iw, ih);
@@ -21209,16 +21354,14 @@ int main(int argc,char* argv[])
         IniConfig::ReadInt("gdxy2.ini", "MobileUI", "LeftAdj",  &adjL);
         IniConfig::ReadInt("gdxy2.ini", "MobileUI", "RightAdj", &adjR);
         ui::SetSideAdjust(adjL, adjR);
-        // 上次「站位微调」存下来的参数（默认 = lua 原值；只移动端读）
+        // 上次「站位微调」存下来的参数（默认 = 站位微调程序.py 的采纳值；只移动端读）
         {
             BattleLayoutAdj& a = BattleLayoutAdjust();
-            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "ScalePct", &a.scalePct);
-            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "OffsetX",  &a.ox);
-            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "OffsetY",  &a.oy);
-            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "StepX",    &a.sx);
-            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "StepY",    &a.sy);
-            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "RowX",     &a.rx);
-            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "RowY",     &a.ry);
+            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "AngleTenths", &a.angleTenths);
+            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "Step",        &a.step);
+            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "Gap",         &a.gap);
+            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "OffsetX",     &a.ox);
+            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "OffsetY",     &a.oy);
         }
 
         Log("[SAFE] 安卓 屏幕 %dx%d 密度 %.2f → 画布 %dx%d；刘海 物理 左=%d 右=%d 上=%d 下=%d"
