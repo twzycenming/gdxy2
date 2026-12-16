@@ -9911,6 +9911,41 @@ std::function<void()> openDivineFn;
 
         // ================= 切图核心：按钮和传送圈共用 =================
         // 返回 true 表示真的切了图
+        // GM 跳图落点：在目标地图上随机挑一个可走格（避开障碍、优先不被遮罩挡住的位置），
+        // 返回格中心像素坐标；旧逻辑落 (0,0) 或无效装饰点会让人物卡死在左上角动不了。
+        auto PickRandomWalkable = [&](int& outPx, int& outPy) -> bool {
+            if (!map) return false;
+            const int cols = map->width / 20;
+            const int rows = map->height / 20;
+            if (cols < 3 || rows < 3) return false;
+            auto walkable = [&](int gx, int gy) -> bool {
+                if (gx < 1 || gy < 1 || gx >= cols - 1 || gy >= rows - 1) return false;
+                return !map->astar_has_point(gy * 1000 + gx);   // astarPoints 存的是障碍格
+            };
+            int bestX = -1, bestY = -1;
+            for (int attempt = 0; attempt < 400; ++attempt) {
+                const int gx = (int)wildRng.Range(1, cols - 1);
+                const int gy = (int)wildRng.Range(1, rows - 1);
+                if (!walkable(gx, gy)) continue;
+                if (!(walkable(gx + 1, gy) || walkable(gx - 1, gy) ||
+                      walkable(gx, gy + 1) || walkable(gx, gy - 1))) continue;   // 不落孤岛
+                if (map->IsCellObscured(gx, gy)) {
+                    if (bestX < 0) { bestX = gx; bestY = gy; }
+                    continue;
+                }
+                bestX = gx; bestY = gy;
+                break;
+            }
+            if (bestX < 0) {
+                for (int gy = 1; gy < rows - 1 && bestX < 0; ++gy)
+                    for (int gx = 1; gx < cols - 1; ++gx)
+                        if (walkable(gx, gy)) { bestX = gx; bestY = gy; break; }
+            }
+            if (bestX < 0) return false;
+            outPx = bestX * 20 + 10;
+            outPy = bestY * 20 + 10;
+            return true;
+        };
         auto doSwitchMap = [&](const char* nextMap, int warpX = -1, int warpY = -1) -> bool {
             if (!map || !nextMap) return false;
             if (currentMapFile == nextMap) {
@@ -10039,12 +10074,11 @@ std::function<void()> openDivineFn;
                 camX = newCamX; camY = newCamY;
                 targetCamX = camX; targetCamY = camY;
                 skipCameraSmoothingOnce = true;
-                // F12「地图跳转」：落点改成该图第一条装饰的像素坐标，保证一进图就在特效旁边
+                // F12「地图跳转」：落点改成目标地图上随机一个可走格（格中心），不会卡死在 (0,0)
                 if (gmLandOnMapId > 0)
                 {
                     int lpx = 0, lpy = 0;
-                    std::string lname;
-                    if (SceneAni::FirstInstance(gmLandOnMapId, &lpx, &lpy, &lname))
+                    if (PickRandomWalkable(lpx, lpy))
                     {
                         heroWorldX = (float)lpx;
                         heroWorldY = (float)lpy;
@@ -10053,11 +10087,11 @@ std::function<void()> openDivineFn;
                         camX = ClampCamAxis(heroWorldX - SCREEN_W / 2.0f, map->width,  SCREEN_W);
                         camY = ClampCamAxis(heroWorldY - SCREEN_H / 2.0f, map->height, SCREEN_H);
                         targetCamX = camX; targetCamY = camY;
-                        Log("[GM] 落点=装饰点 (%d,%d) %s\n", lpx, lpy, lname.c_str());
+                        Log("[GM] 落点=随机可走格 像素(%d,%d) 格(%d,%d)\n", lpx, lpy, lpx / 20, lpy / 20);
                     }
                     else
                     {
-                        Log("[GM] 地图 %d 在装饰表里没有记录，落回默认点\n", gmLandOnMapId);
+                        Log("[GM] 地图 %d 找不到可走格，落回默认点\n", gmLandOnMapId);
                     }
                     gmLandOnMapId = 0;
                 }
@@ -13521,16 +13555,15 @@ std::function<void()> openDivineFn;
                     int tileH = map->height / 20;
                     if (gmLandOnMapId > 0)
                     {
-                        // GM「跳转」到本图：落到该图第一条装饰的像素点（不是 0,0）
+                        // GM「跳转」到本图：同样随机落一个可走格（不是 0,0 / 无效装饰点）
                         int dpx = 0, dpy = 0;
-                        std::string dname;
-                        if (SceneAni::FirstInstance(gmLandOnMapId, &dpx, &dpy, &dname))
+                        if (PickRandomWalkable(dpx, dpy))
                         {
                             heroWorldX = (float)dpx;
                             heroWorldY = (float)dpy;
                             targetWorldX = heroWorldX;
                             targetWorldY = heroWorldY;
-                            Log("[GM] 落点=装饰点(同图) (%d,%d) %s\n", dpx, dpy, dname.c_str());
+                            Log("[GM] 落点=随机可走格(同图) 像素(%d,%d) 格(%d,%d)\n", dpx, dpy, dpx / 20, dpy / 20);
                         }
                         gmLandOnMapId = 0;
                     }
@@ -14467,9 +14500,15 @@ std::function<void()> openDivineFn;
                     if (e.key.keysym.sym == SDLK_1) { ToggleMiniMap();  continue; }  // Alt+1 小地图
                     if (e.key.keysym.sym == SDLK_2) { ToggleWorldMap(); continue; }  // Alt+2 世界地图
                 }
-                // F12 已停用：不再用它开 GM 面板（避免误触/误改存档）。
-                //   GM 面板仍可从「ＧＭ 频道口令 QQ371943625」打开，
-                //   自检用的 GDXY2_GMOPEN / GDXY2_GMCLICK 也不受影响。
+                // PC 开发版（未定义 GDXY2_ANDROID / GDXY2_IOS）：F12 直接打开/关闭 GM 面板；
+                //   移动端仍保持停用，只能从「ＧＭ 频道口令 QQ371943625」打开。
+#if !defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)
+                if (e.type == SDL_KEYDOWN && e.key.repeat == 0 && e.key.keysym.sym == SDLK_F12)
+                {
+                    ToggleGm();
+                    continue;
+                }
+#endif
                 if (e.type == SDL_APP_WILLENTERBACKGROUND) IOS_LOG("[life] 进入后台\n");
                 if (e.type == SDL_APP_DIDENTERFOREGROUND)  IOS_LOG("[life] 回到前台\n");
                 if (e.type == SDL_WINDOWEVENT)
