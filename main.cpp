@@ -14275,6 +14275,13 @@ std::function<void()> openDivineFn;
                 //   在真机上经常拖不动；这里直接用 SDL_FINGER* 事件拖（按住窗口顶部标题条），
                 //   手机上屏幕矮、窗口底部按钮看不见时，把窗口往上一拖就能看到。
                 if (e.type == SDL_FINGERDOWN || e.type == SDL_FINGERMOTION || e.type == SDL_FINGERUP) {
+                    // 确认购买窗是模态窗（不进 uiManager），手指触摸事件不会经过
+                    //   uiManager.HandleFingerEvent；这里单独喂给 buyWindow.HandleFingerDrag，
+                    //   否则移动端只能收到合成的鼠标事件：按钮能点，但窗口拖不动。
+                    if (buyWindow.IsOpen()) {
+                        buyWindow.HandleFingerDrag(e, SCREEN_W, SCREEN_H);
+                        continue;   // 模态期间底层窗口不吃触摸，避免拖/双击穿透到商城窗
+                    }
                     if (uiManager.HandleFingerEvent(e, SCREEN_W, SCREEN_H))
                         continue;
                 }
