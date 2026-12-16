@@ -252,7 +252,11 @@ void ComputeBattleLayoutMobile(int screenW, int screenH, BattleLayout& out)
     {
         // 左两线（敌方）往右让、右两线（我方）往左让 —— 和工具的 half_shift 一致
         const float shift = (gi < 2) ? halfShift : -halfShift;
-        const float ax = kRefAnchor[gi].x + shift;
+        // 内部排距：人物排（外侧）固定，召唤兽排（内侧）整体移动。
+        //   左侧召唤兽排向右为正、右侧召唤兽排向左为正 —— 同一个值、左右镜像对称。
+        const float innerAdj = (gi == 1) ?  (float)a.rowSpacing
+                             : (gi == 3) ? -(float)a.rowSpacing : 0.0f;
+        const float ax = kRefAnchor[gi].x + shift + innerAdj;
         const float ay = kRefAnchor[gi].y;
         for (int s = 0; s < 5; ++s)
         {

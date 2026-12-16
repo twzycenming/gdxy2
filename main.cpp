@@ -5716,8 +5716,8 @@ std::function<void()> openDivineFn;
         //   松手/保存/重置/退出 落 gdxy2.ini [BattleLayout]，下次启动读回。
         mobileLayoutWindow.onApplyBattle = []() {
             const BattleLayoutAdj& a = BattleLayoutAdjust();
-            Log("[MOBILE] 站位微调 角度=%.1f° 节长=%d 间距=%d 偏移=%+d/%+d\n",
-                a.angleTenths / 10.0, a.step, a.gap, a.ox, a.oy);
+            Log("[MOBILE] 站位微调 角度=%.1f° 节长=%d 间距=%d 排距=%d 偏移=%+d/%+d\n",
+                a.angleTenths / 10.0, a.step, a.gap, a.rowSpacing, a.ox, a.oy);
         };
         mobileLayoutWindow.onSaveBattle = []() {
             const BattleLayoutAdj& a = BattleLayoutAdjust();
@@ -5725,11 +5725,12 @@ std::function<void()> openDivineFn;
             ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "AngleTenths", a.angleTenths) && ok;
             ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "Step",        a.step) && ok;
             ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "Gap",         a.gap) && ok;
+            ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "RowSpacing", a.rowSpacing) && ok;
             ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "OffsetX",     a.ox) && ok;
             ok = IniConfig::SetInt("gdxy2.ini", "BattleLayout", "OffsetY",     a.oy) && ok;
-            Log("[MOBILE] 站位写入 gdxy2.ini [BattleLayout] 角度=%.1f° 节长=%d 间距=%d "
+            Log("[MOBILE] 站位写入 gdxy2.ini [BattleLayout] 角度=%.1f° 节长=%d 间距=%d 排距=%d "
                 "偏移=%+d/%+d → %s\n",
-                a.angleTenths / 10.0, a.step, a.gap, a.ox, a.oy, ok ? "成功" : "失败");
+                a.angleTenths / 10.0, a.step, a.gap, a.rowSpacing, a.ox, a.oy, ok ? "成功" : "失败");
         };
         if (ui::IsMobileUI())
         {
@@ -21233,6 +21234,7 @@ int main(int argc,char* argv[])
                 IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "AngleTenths", &a.angleTenths);
                 IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "Step",        &a.step);
                 IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "Gap",         &a.gap);
+                IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "RowSpacing",  &a.rowSpacing);
                 IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "OffsetX",     &a.ox);
                 IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "OffsetY",     &a.oy);
             }
@@ -21367,6 +21369,7 @@ int main(int argc,char* argv[])
             IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "AngleTenths", &a.angleTenths);
             IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "Step",        &a.step);
             IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "Gap",         &a.gap);
+            IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "RowSpacing",  &a.rowSpacing);
             IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "OffsetX",     &a.ox);
             IniConfig::ReadInt("gdxy2.ini", "BattleLayout", "OffsetY",     &a.oy);
         }

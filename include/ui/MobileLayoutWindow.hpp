@@ -116,15 +116,15 @@ public:
                                      SDL_Rect{ windowX, windowY + 8, kPanelW, 20 }, title);
             // 汇总行：调好后截图这一行 + 各滑块值即可交给开发固化
             char sum[128];
-            snprintf(sum, sizeof(sum), "角度%.1f° 节长%d 间距%d 偏移%d,%d",
-                     bVal_[0] / 10.0, bVal_[1], bVal_[2], bVal_[3], bVal_[4]);
+            snprintf(sum, sizeof(sum), "角度%.1f° 节长%d 间距%d 排距%d 偏移%d,%d",
+                     bVal_[0] / 10.0, bVal_[1], bVal_[2], bVal_[3], bVal_[4], bVal_[5]);
             TextStyle sub = title;
             sub.size   = 12;
             sub.bold   = false;
             sub.color  = SDL_Color{ 150, 200, 170, 255 };
             TextRender::Get().DrawIn(sum, SDL_Rect{ windowX, windowY + 28, kPanelW, 18 }, sub);
-            static const char* kLab[5] = { "角度", "节长", "间距", "水平", "垂直" };
-            for (int i = 0; i < 5; ++i) DrawRow(i, kLab[i], bVal_[i]);
+            static const char* kLab[6] = { "角度", "节长", "间距", "排距", "水平", "垂直" };
+            for (int i = 0; i < 6; ++i) DrawRow(i, kLab[i], bVal_[i]);
         }
 
         const auto btns = Buttons();
@@ -234,7 +234,7 @@ private:
     // 按钮 id：0=重置 1=退出 2=去站位页 3=去边距页 4=保存
     struct Btn { SDL_Rect r; int id; };
 
-    static int PageH(int page) { return page == 0 ? 152 : 240; }
+    static int PageH(int page) { return page == 0 ? 152 : 276; }
     int PanelH() const { return PageH(page_); }
 
     void CenterOnScreen(int sw, int sh)
@@ -312,7 +312,7 @@ private:
         return mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h;
     }
 
-    int TrackCount() const { return page_ == 0 ? 2 : 5; }
+    int TrackCount() const { return page_ == 0 ? 2 : 6; }
 
     SDL_Rect TrackRect(int i) const
     {
@@ -339,8 +339,8 @@ private:
         if (page_ == 0) { lo = 0; hi = kMaxMargin; return; }
         // 和站位微调程序.py 的 specs 一致（角度按 0.1° 存整数，其余整数 px）；
         // 工具的「画布宽度/高度」两个控件按要求排除，屏幕自己决定画布
-        static const int kLo[5] = { 50, 20, 100, -500, -300 };
-        static const int kHi[5] = { 850, 180, 1600, 500, 300 };
+        static const int kLo[6] = { 50, 20, 100, -90, -500, -300 };
+        static const int kHi[6] = { 850, 180, 1600, 200, 500, 300 };
         lo = kLo[track]; hi = kHi[track];
     }
 
@@ -383,7 +383,7 @@ private:
     {
         const BattleLayoutAdj& a = BattleLayoutAdjust();
         bVal_[0] = a.angleTenths; bVal_[1] = a.step; bVal_[2] = a.gap;
-        bVal_[3] = a.ox;          bVal_[4] = a.oy;
+        bVal_[3] = a.rowSpacing;  bVal_[4] = a.ox;   bVal_[5] = a.oy;
     }
 
     void ApplyMargin()
@@ -396,7 +396,7 @@ private:
     {
         BattleLayoutAdj& a = BattleLayoutAdjust();
         a.angleTenths = bVal_[0]; a.step = bVal_[1]; a.gap = bVal_[2];
-        a.ox = bVal_[3];          a.oy   = bVal_[4];
+        a.rowSpacing = bVal_[3];  a.ox = bVal_[4];   a.oy = bVal_[5];
         if (onApplyBattle) onApplyBattle();
     }
 
@@ -418,7 +418,7 @@ private:
         {
             const BattleLayoutAdj d;   // 默认 = 2026-12-15 真机微调采纳值（52.1°/132/486/-51/-99）
             bVal_[0] = d.angleTenths; bVal_[1] = d.step; bVal_[2] = d.gap;
-            bVal_[3] = d.ox;          bVal_[4] = d.oy;
+            bVal_[3] = d.rowSpacing;  bVal_[4] = d.ox;   bVal_[5] = d.oy;
             ApplyBattle();
         }
         Save();
@@ -516,9 +516,9 @@ private:
     int  page_ = 0;          // 0=边距页 1=站位微调页
     int  leftVal_  = 0;
     int  rightVal_ = 0;
-    // 站位页 5 个值：角度(0.1°) / 节长 / 间距 / 水平偏移 / 垂直偏移
+    // 站位页 6 个值：角度(0.1°) / 节长 / 间距 / 排距 / 水平偏移 / 垂直偏移
     //   初值跟 BattleLayoutAdj 的默认值一致（真机微调采纳值），打开时会 SyncBattleFromGlobal 覆盖
-    int  bVal_[5]  = { 521, 132, 486, -51, -99 };
+    int  bVal_[6]  = { 521, 132, 486, 0, -51, -99 };
 
     int  dragTrack_  = -1;     // 鼠标/触摸正在拖的滑块
     int  fingerTrack_ = -1;    // iOS 手指正在拖的滑块
