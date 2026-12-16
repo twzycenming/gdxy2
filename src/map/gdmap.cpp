@@ -15,7 +15,6 @@
     ftello((stream))
 #endif
 
-
 uint32_t GDMap::readU32(FILE* file)
 {
     uint8_t b[4] = {0,0,0,0};
@@ -37,6 +36,7 @@ void GDMap::init(const std::string& mapPath, SDL_Renderer* ren)
 {
     renderer = ren;
     path = mapPath;
+    oldMaskSeen.clear();
 
     FILE* file = fopen(mapPath.c_str(), "rb");
     if (!file) return;
@@ -187,13 +187,16 @@ void GDMap::readOldMask(FILE* file, uint32_t offset, int blockIndex, uint32_t si
     m.width  = readU32(file);
     m.height = readU32(file);
     m.size = size - 16;
-    // 去重
-    static std::unordered_map<int64_t, int> no_repeat;
-    int64_t key = (int64_t)m.x * 1000 + m.y;
-    auto it = no_repeat.find(key);
-    if (it == no_repeat.end()) {
-        int id = (int)no_repeat.size();
-        no_repeat[key] = id;
+    // 去重：按「本张地图」去重。原来这里是函数内 static，生命周期等同进程，
+    // 换图后仍保留上一张图的坐标：再回到同一张老图时所有 key 都命中旧表 →
+    // 一个遮罩都不 push，masks 为空 → 整张图没有遮罩；进另一张老图时新 id 又从
+    // 旧表大小开始编号，超过 masks.size() → getMask 越界返回空。改为 GDMap 成员，
+    // key 也用完整的 64 位 x/y，避免 x*1000+y 在大地图上撞车。
+    int64_t key = ((int64_t)(uint32_t)m.x << 32) | (uint32_t)m.y;
+    auto it = oldMaskSeen.find(key);
+    if (it == oldMaskSeen.end()) {
+        int id = (int)masks.size();
+        oldMaskSeen[key] = id;
         m.id = id;
         masks.push_back(m);
         blocks[blockIndex].ownMasks.push_back(id);

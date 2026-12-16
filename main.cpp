@@ -1229,11 +1229,11 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
         // 弹窗自检（GDXY2_NOTICETEST="文本"）：不写存档、不买东西，只弹一条看外观/2 秒自动消失
         if (const char* nt = getenv("GDXY2_NOTICETEST"))
             NoticeWindow::Get().Add(nt);
-        ChatBox::Get().AddSystem("#b#R您已进入单机模式#b#n，可拔掉网线畅快游戏！"
-                                 "#G左下角信息面板已启用："
-                                 "#R红#G绿#Y黄#B蓝#W白#n，#r换行、#u下划线#u、表情#15。");
-        ChatBox::Get().AddSystem("#Y超链接：#W#[金柳露$item:6111#] 点道具名看信息；"
-                                 "#W#[打开官网$https://www.baidu.com#] 点网址开浏览器。");
+        ChatBox::Get().AddSystem("#b#R您已进入单机模式#b#n，本游戏仅供学习交流！"
+                                 "#G游戏完全免费，没有在任何平台出售，谨防上当受骗！"
+                                 "#R注意，唯一下载渠道#W#[打开官网$https://xy2.163.com#]"
+                                 "#r如果你也喜欢 #Y#u踏雪#u#W 请支持正版大话西游2。");
+        ChatBox::Get().AddSystem("#Y帮忙看看#W#[金柳露$item:6111#]是不是垃圾#32。");
         // 频道图标自检（设 GDXY2_CHATICON_DEMO=1 才跑）：逐条打一遍各频道图标，
         // 用来肉眼核对 #64..#116 与 lua 注释表是否一致
         if (getenv("GDXY2_CHATICON_DEMO"))

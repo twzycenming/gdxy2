@@ -101,6 +101,8 @@ private:
     SDL_Texture* LoadMapTexture(int i);
     std::unordered_set<int> astarPoints;
     std::unordered_set<int> dynamicRemoved;   // 记录动态移除的原始可走点
+    // 老地图（XPAM）遮罩去重表：每张地图单独一份，换图/重进不能串
+    std::unordered_map<int64_t, int> oldMaskSeen;
     void travel(FILE* file);
     void readOldMask(FILE* file, uint32_t offset, int blockIndex, uint32_t size);
     void readCell(FILE* file, uint32_t offset, int blockIndex, uint32_t size);

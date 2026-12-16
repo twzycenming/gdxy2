@@ -818,8 +818,9 @@ void BattleField::SubmitCommand(int kind, int target, int skill)
 
 int BattleField::FirstAliveEnemy() const
 {
+    // 孩子不可被攻击（服务端 遍历敌方 不含 21..30），选目标一律跳过
     for (const auto& u : units_)
-        if (u.enemy && u.alive) return u.pos;
+        if (u.enemy && u.alive && !u.isChild) return u.pos;
     return 0;
 }
 
@@ -828,7 +829,7 @@ int BattleField::LowestHpEnemy() const
     int best = 0;
     double minHp = 1e18;
     for (const auto& u : units_) {
-        if (!u.enemy || !u.alive) continue;
+        if (!u.enemy || !u.alive || u.isChild) continue;
         if (u.hp < minHp) { minHp = u.hp; best = u.pos; }
     }
     return best;
@@ -1003,7 +1004,10 @@ void BattleField::DoSimulate()
         int target  = (idx < (int)cmds_.size()) ? cmds_[idx].target : 0;
         int skillId = (idx < (int)cmds_.size()) ? cmds_[idx].skill : 0;
 
-        if (cmdKind == 4) continue;                     // 防御 不出手
+        if (cmdKind == 4) {                             // 防御 不出手（但要播报一句）
+            Say(src.pos, NameOf(src.pos) + " 防御");
+            continue;
+        }
 
         // ---- 怪物喊话（lua 战斗\对象\对象.lua:199 战斗对象:当前喊话）----
         //   在怪物出手前判定：名称/回合数/本回合法术名 对齐 lua 对象.lua:691-698/878-924，
@@ -1042,6 +1046,7 @@ void BattleField::DoSimulate()
             act.pos    = src.pos;
             act.target = src.pos;
             act.value  = fleeOk_ ? 1.0 : 0.0;
+            act.text   = NameOf(src.pos) + (fleeOk_ ? " 逃跑了" : " 逃跑失败");
             pending_.push_back(act);
             Log("[BATTLE] pos%d 逃跑（成功率100，结果 %s）\n", src.pos, fleeOk_ ? "成功" : "失败");
             continue;
@@ -1168,6 +1173,7 @@ void BattleField::DoSimulate()
             cast.target = dst->pos;
             cast.id     = act->skillId;
             cast.targets.push_back(dst->pos);   // 内丹主动是单体：目标表只有一个
+            cast.text   = NameOf(src.pos) + " 使用内丹「" + act->name + "」 → " + NameOf(dst->pos);
             pending_.push_back(cast);
 
             // 蓝伤：kind 2/3 打的是【目标魔法】（服务端 分光化影/小楼夜哭 走
@@ -1238,6 +1244,7 @@ void BattleField::DoSimulate()
             cast.pos    = src.pos;
             cast.target = dst->pos;
             cast.id     = sk->id;
+            cast.text   = NameOf(src.pos) + " 使用「" + (sk->name ? sk->name : "法术") + "」 → " + NameOf(dst->pos);
             pending_.push_back(cast);
 
             // lua 对象\法术\战斗.lua:17-24：
@@ -1606,9 +1613,14 @@ void BattleField::DoSimulate()
                             atk.protectValue  = pr.dmg;
                             atk.protectTag    = pr.zm ? 1 : (pr.kb ? 2 : 0);
                             atk.protectDefend = pr2->defending;      // 保护者自己的 指令=='防御'
+                            WakeOnHitKernel(pr2->pos);   // 保护者挨了这一下 → 昏睡一样解除
                             shadowHp_[pi]    -= pr.dmg;
                             atk.protectDead   = (shadowHp_[pi] <= 0);
                             atk.protectVanish = VanishOnDeath(*pr2);
+                            atk.text = (seg == 0)
+                                ? (NameOf(src.pos) + " 攻击 " + NameOf(cur->pos)
+                                   + "（" + NameOf(pr2->pos) + " 替挡）")
+                                : std::string();
                             pending_.push_back(atk);
 
                             // 原挨打方：数值 0，但物伤.lua 照样走 动作_受击/防御 分支
@@ -1650,6 +1662,8 @@ void BattleField::DoSimulate()
                 atk.kind   = ActKind::WuGong;
                 atk.pos    = src.pos;
                 atk.target = cur->pos;
+                // 连击只在第一段播报一句，避免一串 "X 攻击 Y" 刷屏
+                if (seg == 0) atk.text = NameOf(src.pos) + " 攻击 " + NameOf(cur->pos);
                 pending_.push_back(atk);
 
                 Action hit;
@@ -1684,6 +1698,7 @@ void BattleField::DoSimulate()
                         z.pos   = src.pos;
                         z.target = src.pos;
                         z.value = dmgZ;
+                        WakeOnHitKernel(src.pos);      // 反震也是伤害：被打的一方昏睡要解除
                         shadowHp_[si] -= dmgZ;
                         z.dead = (shadowHp_[si] <= 0);
                         z.vanish = VanishOnDeath(src);
@@ -1708,6 +1723,7 @@ void BattleField::DoSimulate()
                         ch.target = src.pos;
                         ch.value  = cf.dmg;
                         ch.tag    = cf.zm ? 1 : (cf.kb ? 2 : 0);
+                        WakeOnHitKernel(src.pos);      // 反击也是伤害：昏睡解除
                         shadowHp_[si] -= cf.dmg;
                         ch.dead = (shadowHp_[si] <= 0);
                         ch.vanish = VanishOnDeath(src);
@@ -1745,6 +1761,7 @@ void BattleField::DoSimulate()
                             fs.pos    = o->pos;
                             fs.target = o->pos;
                             fs.value  = dmgS;
+                            WakeOnHitKernel(o->pos);       // 隔山打牛也是伤害：昏睡解除
                             shadowHp_[oi] -= dmgS;
                             fs.dead = (shadowHp_[oi] <= 0);
                             fs.vanish = VanishOnDeath(*o);
@@ -1772,6 +1789,7 @@ void BattleField::DoSimulate()
                             fs.pos    = cur->pos;
                             fs.target = cur->pos;
                             fs.value  = dmgF;
+                            WakeOnHitKernel(cur->pos);     // 附法也是伤害：昏睡解除
                             shadowHp_[ci] -= dmgF;
                             fs.dead = (shadowHp_[ci] <= 0);
                             fs.vanish = VanishOnDeath(*cur);
@@ -1977,6 +1995,31 @@ void BattleField::DoRoundEnd()
 // ---------------------------------------------------------------------------
 //  P5：伤害入动作队列（表现层在命中帧才落账，这里只保证顺序与死亡标记）
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+//  战斗播报（左下聊天面板）
+//    Say()    : 塞一条纯文字动作（TiShi + text），ActionPlayer 轮到它时写进聊天框，
+//               所以聊天顺序 = 动作播放顺序，和画面上"谁先动手"完全一致。
+//    NameOf() : 显示名，没有名字就退回 "位置N"。
+// ---------------------------------------------------------------------------
+void BattleField::Say(int pos, const std::string& text)
+{
+    if (text.empty()) return;
+    Action a;
+    a.kind = ActKind::TiShi;
+    a.pos  = pos;
+    a.text = text;
+    pending_.push_back(a);
+}
+
+std::string BattleField::NameOf(int pos) const
+{
+    for (size_t i = 0; i < units_.size(); ++i)
+        if (units_[i].pos == pos && !units_[i].name.empty()) return units_[i].name;
+    char buf[32];
+    snprintf(buf, sizeof(buf), "位置%d", pos);
+    return buf;
+}
+
 void BattleField::PushDamage(int srcPos, int dstPos, double dmg, int tag, bool magic)
 {
     Action hit;
@@ -2101,24 +2144,30 @@ int BattleField::RandomOppositePos(int selfPos)
 }
 int BattleField::CtrlOf(int pos) const
 {
+    // 一个单位身上可能同时挂着好几个状态（比如先中毒再被昏睡）。
+    // 原来这里返回"数组里第一个 ctrl != 无"的 BUFF —— 中毒(5) 先加进去后，
+    // 后面再加昏睡/混乱/封印都会被中毒顶掉，出手判定就看不见真正该生效的控制。
+    // 服务端 对象.lua 的 是否封印/是否昏睡/是否混乱 是各自独立判断的，
+    // 这里改成按优先级挑最该生效的那个：封印 > 昏睡 > 混乱 > 遗忘 > 中毒。
+    int best = SC_NONE_CTRL;
+    int bestRank = 99;
+    auto rank = [](int c) -> int {
+        switch (c) {
+        case SCTRL_FENGYIN: return 0;
+        case SCTRL_HUNSHUI: return 1;
+        case SCTRL_HUNLUAN: return 2;
+        case SCTRL_YIWANG:  return 3;
+        case SCTRL_ZHONGDU: return 4;
+        default:            return 99;
+        }
+    };
     for (const ActiveBuff& ab : buffs_) {
         if (ab.pos != pos) continue;
-        if (ab.b.ctrl != SC_NONE_CTRL) return ab.b.ctrl;
+        if (ab.b.ctrl == SC_NONE_CTRL) continue;
+        const int r = rank(ab.b.ctrl);
+        if (r < bestRank) { bestRank = r; best = ab.b.ctrl; }
     }
-    return SC_NONE_CTRL;
-}
-
-void BattleField::WakeOnHit(int pos)
-{
-    for (size_t i = 0; i < buffs_.size(); ++i) {
-        if (buffs_[i].pos == pos && buffs_[i].b.ctrl == SCTRL_HUNSHUI) {
-            Unit* t = At(pos);
-            if (t) RevertBuffStats(*t, buffs_[i].b);
-            buffs_.erase(buffs_.begin() + i);
-            Log("[SKILL] pos%d 受击解除昏睡\n", pos);
-            return;
-        }
-    }
+    return best;
 }
 
 bool BattleField::IsControlled(int pos) const
@@ -2216,6 +2265,13 @@ bool BattleField::AllDead(bool enemy) const
     for (const auto& u : units_) {
         if (u.enemy != enemy) continue;
         any = true;
+        // ★ 孩子（21..30）**不参与胜负判定**：
+        //   孩子没有气血、不能被攻击、也不出手（服务端 对象.lua:779-785；遍历我方/敌方
+        //   不含 21..30），它只是站位参照。之前这里把孩子也算成"活着的敌方"，于是
+        //   A 键调试编队（敌 11..15 每只都带一个孩子 26..30）把本体+召唤兽全清掉后，
+        //   场上还剩下 5 个恒 alive 的孩子 → AllDead 永远 false → 战斗永远结束不了；
+        //   自动战斗又会一直把"孩子"当目标提交指令（不可被攻击，白打）→ 无限回合空转。
+        if (u.isChild) continue;
         if (u.alive) return false;
     }
     return any;
@@ -2238,8 +2294,15 @@ void BattleField::OnDamage(int pos, double value, bool magic)
     Unit* u = At(pos);
     if (!u || !u->alive || value <= 0) return;
 
-    WakeOnHit(pos);      // 昏睡被一打就醒（服务端 被物理/法术攻击 后清 BUFF）
-
+    // ★ 昏睡不在这里解除了。
+    //   原来这里还有一句 WakeOnHit(pos)（"一打就醒"），但表现层的伤害是按动作队列
+    //   重放的，比内核晚一个节拍。典型翻车：同一回合里 pos1 先被 落日熔金 打中、
+    //   又被 迷魂醉 睡上 —— 重放到落日熔金那一帧的受击时 pos1 已经带着昏睡，
+    //   这句就把昏睡撤掉了（没被打中却醒了），而且不走 减BF 动作，
+    //   昏睡(201) 的环绕特效从此永远挂在人身上，看起来正是"昏睡受到攻击后不会清除"。
+    //   正确口径（服务端 对象.lua 被物理攻击/被法术攻击）：内核在【生成这份伤害】时
+    //   就 WakeOnHitKernel（会同时补一条 减BF 动作 + 登记本回合补出手），
+    //   覆盖 物攻/法术/内丹/反震/反击/隔山/附法/保护替挡 全部伤害来源。
 
     if (u->hp > value) u->hp -= value;
     else              u->hp = 0;
@@ -2345,6 +2408,7 @@ void BattleField::TrySpellFanZhen(Unit& src, Unit& dst, double dmg)
     z.pos    = src.pos;
     z.target = src.pos;
     z.value  = dmgZ;
+    WakeOnHitKernel(src.pos);          // 法系反震也是伤害：昏睡解除
     shadowHp_[si] -= dmgZ;
     z.dead = (shadowHp_[si] <= 0);
     z.vanish = VanishOnDeath(src);
@@ -2624,6 +2688,7 @@ void BattleField::DoProtect(int srcIdx, int dstPos)
     // Lua 里"点保护"只建立 保护 关系，当场没有任何动作可播（物攻.lua:20-26 才是
     // 抢位的那一刻）。所以这里不再推独立的 保护 动作，等物理攻击落到被保护者身上时
     // 由 WuGong(protector=…) 一并表现。
+    Say(src.pos, src.name + " 保护 " + t->name);
     Log("[BATTLE] pos%d 保护 pos%d（本回合替挡一次物理伤害）\n", src.pos, t->pos);
 }
 
@@ -2639,12 +2704,18 @@ void BattleField::DoSummonCall(int srcIdx, int slotIdx)
         Log("[BATTLE] pos%d 召唤：场上有召唤兽，按 lua 直接替换 pos%d\n",
             src.pos, SummonSlotPos());
     SummonReserveOut(slotIdx, src.pos);
+    // 播报：召唤兽名（替换/新招都一样，直接报场上那一格的名字）
+    {
+        const std::string nm = NameOf(src.pos + 5);
+        Say(src.pos, NameOf(src.pos) + " 召唤 " + nm);
+    }
 }
 
 void BattleField::DoSummonBack(int srcIdx)
 {
     Unit& src = units_[srcIdx];
     if (!SendSummonBack(false, src.pos)) Log("[BATTLE] pos%d 召还失败\n", src.pos);
+    else Say(src.pos, NameOf(src.pos) + " 召还了召唤兽");
 }
 
 void BattleField::DoCatch(int srcIdx, int dstPos)
@@ -2655,6 +2726,7 @@ void BattleField::DoCatch(int srcIdx, int dstPos)
     Action act;
     act.kind = ActKind::BuZhuo; act.pos = src.pos; act.target = dstPos;
     act.value = 0;
+    act.text  = src.name + " 捕捉 " + NameOf(dstPos);
 
     if (!t || !Catchable(dstPos)) {
         pending_.push_back(act);
@@ -2826,6 +2898,7 @@ void BattleField::DoUseItem(int srcIdx, int dstPos, int itemId){
     // 扣掉了：出手动作 + 目标侧数据
     Action use;
     use.kind = ActKind::DaoJu; use.pos = src.pos; use.target = dstPos; use.id = itemId;
+    use.text = src.name + " 使用道具「" + def->name + "」 → " + NameOf(dstPos);
     pending_.push_back(use);
 
     if (dualItem) {

@@ -238,6 +238,11 @@ private:
     std::vector<ActiveBuff> buffs_;
 
     void PushDamage(int srcPos, int dstPos, double dmg, int tag, bool magic);
+    // 战斗播报：往动作队列塞一条"纯文字"动作（ActKind::TiShi + text），
+    // 由 ActionPlayer 轮到它时写进左下聊天面板（谁对谁用了什么）。
+    void Say(int pos, const std::string& text);
+    // 单位显示名（带位置兜底，日志/播报都能用）
+    std::string NameOf(int pos) const;
     // 取法术目标（服务端 事件.lua:350-433）：
     //   首目标钉表头 → (带排序函数的技能按 速度/攻击 降序 或 随机补足) → 剔封印
     //   阵营按 法术.敌方可/己方可用（对象 bit0/bit1）决定，大手印等随首目标同侧
@@ -248,8 +253,7 @@ private:
     bool ShadowAlive(bool enemy) const;   // 用影子血量判阵营还有没有人（回合内即时胜负）
     double ShadowHpOf(int idx) const {    // 影子血量（回合内还没落账的血量）
         return (idx >= 0 && idx < (int)shadowHp_.size()) ? shadowHp_[idx] : 0.0; }
-    void WakeOnHit(int pos);          // 受击解除昏睡（服务端 被物理/法术攻击 后清 昏睡 BUFF）
-    bool WakeOnHitKernel(int pos);    // 内核侧同样解除，并登记"本回合被叫醒，要补一次出手"
+    bool WakeOnHitKernel(int pos);    // 受击解除昏睡，并登记"本回合被叫醒，要补一次出手"
     int  SkillOwnerIndex() const;
     bool IsControlled(int pos) const; // 被封印/昏睡/混乱/遗忘 → 本回合不能出手
     int  CtrlOf(int pos) const;       // 取该位置当前的控制类型（SCTRL_*），没有返回 SC_NONE_CTRL
