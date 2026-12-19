@@ -423,7 +423,10 @@ bool MiniMapWindow::HandleEvent(const SDL_Event& e)
     bool pressRelease = false;
     if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT &&
         IsInWindow(e.button.x, e.button.y))
+    {
         pressInMiniMap_ = true;
+        KeepPendingDrag();     // 边框空白可以拖窗；地图区域 IsDragArea 里已经排除
+    }
     if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT &&
         pressInMiniMap_)
         consumed = true;

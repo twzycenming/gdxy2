@@ -89,7 +89,8 @@ bool PetTamingWindow::IsInWindow(int mx, int my) const
 
 bool PetTamingWindow::IsDragArea(int mx, int my) const
 {
-    return IsInWindow(mx, my) && my < windowY + 24;
+    // 全窗空白可拖（lua 窗口口径）；列表/按钮会认领按下
+    return IsInWindow(mx, my);
 }
 
 void PetTamingWindow::OnMove()
@@ -223,7 +224,10 @@ bool PetTamingWindow::HandleEvent(const SDL_Event& e)
 
     if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT &&
         IsInWindow(mx, my))
+    {
+        if (!consumed) KeepPendingDrag();      // 空白处：这一下照样能拖窗
         consumed = true;
+    }
 
     return consumed;
 }

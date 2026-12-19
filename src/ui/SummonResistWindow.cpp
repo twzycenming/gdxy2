@@ -191,9 +191,8 @@ bool SummonResistWindow::IsInWindow(int mx, int my) const
 
 bool SummonResistWindow::IsDragArea(int mx, int my) const
 {
-    if (!IsInWindow(mx, my) || my >= windowY + kHeaderH) return false;
-    if (mx >= windowX + kPanelW - 62) return false;
-    return true;
+    // 全窗空白可拖（lua 窗口口径）；刷新/关闭按钮会认领按下
+    return IsInWindow(mx, my);
 }
 
 void SummonResistWindow::OnMove()

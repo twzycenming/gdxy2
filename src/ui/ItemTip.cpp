@@ -314,44 +314,40 @@ std::string BuildEquipDescText(const LuaValue& d)
     return out;
 }
 
-void Draw(SDL_Renderer* renderer,
-          Was& tipWas,
-          const std::string& name,
-          const std::string& desc,
-          const std::string& attr,
-          int iconItemId,
-          int anchorX, int anchorY,
-          int screenW, int screenH,
-          const std::function<SDL_Texture*(int)>& iconProvider,
-          const std::string& category,
-          bool noTrade)
+namespace
 {
-    if (!renderer || name.empty()) return;
+const int kTipBoxW    = 310;
+const int kTipSize    = 13;
+const int kTipNameSize = 19;
+const int kTipLineH   = 16;
+const int kTipIconSize = 120;
+const int kTipTextX   = 125;
+const int kTipTextW   = 185;
+const int kTipPadY    = 5;
 
-    const int kSize     = 13;
-    const int kNameSize = 19;
-    const int kLineH    = 16;
-    const int kBoxW     = 310;
-    const int kIconSize = 120;
-    const int kTextX    = 125;
-    const int kTextW    = 185;
-    const int kPadY     = 5;
-
+struct TipLayout
+{
     std::vector<std::vector<TextSeg>> lines;
-    if (!desc.empty()) PushMultiline(desc, lines, kSize, kTextW);
-    if (!attr.empty()) PushMultiline(attr, lines, kSize, kTextW);
-    if (noTrade)       PushRaw("#R【禁交易】", lines, kSize, kTextW);
+    int boxH = 160;
+};
 
-    int boxH = kPadY + 24 + (int)lines.size() * kLineH + kPadY;
-    if (boxH < 160) boxH = 160;
+TipLayout BuildTipLayout(const std::string& desc, const std::string& attr, bool noTrade)
+{
+    TipLayout L;
+    if (!desc.empty()) PushMultiline(desc, L.lines, kTipSize, kTipTextW);
+    if (!attr.empty()) PushMultiline(attr, L.lines, kTipSize, kTipTextW);
+    if (noTrade)       PushRaw("#R【禁交易】", L.lines, kTipSize, kTipTextW);
+    L.boxH = kTipPadY + 24 + (int)L.lines.size() * kTipLineH + kTipPadY;
+    if (L.boxH < 160) L.boxH = 160;
+    return L;
+}
 
-    // lua 提示控件:置中心(-x,-y)，调用方给的是已经按 lua 加过偏移的锚点
-    int bx = anchorX;
-    int by = anchorY;
-    if (screenW > 0 && bx + kBoxW > screenW) bx = screenW - kBoxW;
-    if (screenH > 0 && by + boxH  > screenH) by = screenH - boxH;
-    if (bx < 0) bx = 0;
-    if (by < 0) by = 0;
+void DrawTipAt(SDL_Renderer* renderer, Was& tipWas, const std::string& name,
+               int iconItemId, int bx, int by, const TipLayout& L,
+               const std::function<SDL_Texture*(int)>& iconProvider,
+               const std::string& category)
+{
+    const int boxH = L.boxH;
 
     // ---- 底框：透明框_2.tcp 九宫格 p=5 ----
     const WasFrame* f = tipWas.GetFrame(0);
@@ -365,18 +361,18 @@ void Draw(SDL_Renderer* renderer,
             { 0, sh - p, p, p }, { p, sh - p, sw - 2 * p, p }, { sw - p, sh - p, p, p },
         };
         SDL_Rect dst[9] = {
-            { bx, by, p, p }, { bx + p, by, kBoxW - 2 * p, p }, { bx + kBoxW - p, by, p, p },
-            { bx, by + p, p, boxH - 2 * p }, { bx + p, by + p, kBoxW - 2 * p, boxH - 2 * p },
-            { bx + kBoxW - p, by + p, p, boxH - 2 * p },
-            { bx, by + boxH - p, p, p }, { bx + p, by + boxH - p, kBoxW - 2 * p, p },
-            { bx + kBoxW - p, by + boxH - p, p, p },
+            { bx, by, p, p }, { bx + p, by, kTipBoxW - 2 * p, p }, { bx + kTipBoxW - p, by, p, p },
+            { bx, by + p, p, boxH - 2 * p }, { bx + p, by + p, kTipBoxW - 2 * p, boxH - 2 * p },
+            { bx + kTipBoxW - p, by + p, p, boxH - 2 * p },
+            { bx, by + boxH - p, p, p }, { bx + p, by + boxH - p, kTipBoxW - 2 * p, p },
+            { bx + kTipBoxW - p, by + boxH - p, p, p },
         };
         for (int i = 0; i < 9; ++i)
             if (parts[i].w > 0 && parts[i].h > 0 && dst[i].w > 0 && dst[i].h > 0)
                 UiDraw::Blit(renderer, f->tex, &parts[i], &dst[i]);
     }
     else
-        UiDraw::Fill(renderer, bx, by, kBoxW, boxH, 0, 0, 0, 190);
+        UiDraw::Fill(renderer, bx, by, kTipBoxW, boxH, 0, 0, 0, 190);
 
     // ---- 图标 120×120 @ (5,5) ----
     if (iconProvider && iconItemId > 0)
@@ -384,7 +380,7 @@ void Draw(SDL_Renderer* renderer,
         SDL_Texture* icon = iconProvider(iconItemId);
         if (icon)
         {
-            SDL_Rect dst{ bx + 5, by + 5, kIconSize, kIconSize };
+            SDL_Rect dst{ bx + 5, by + 5, kTipIconSize, kTipIconSize };
             UiDraw::Blit(renderer, icon, nullptr, &dst);
         }
     }
@@ -392,35 +388,88 @@ void Draw(SDL_Renderer* renderer,
     // ---- 名称：普通物品 19 粗体黄；法宝按 lua 13 号红 ----
     if (category == "法宝")
     {
-        TextRender::Get().Draw(name, bx + kTextX, by + kPadY, TextStyle{
-            kSize, false, SDL_Color{ 255, 90, 90, 255 }, TextAlign::Left, true, 255 });
+        TextRender::Get().Draw(name, bx + kTipTextX, by + kTipPadY, TextStyle{
+            kTipSize, false, SDL_Color{ 255, 90, 90, 255 }, TextAlign::Left, true, 255 });
     }
     else
     {
-        TextRender::Get().Draw(name, bx + kTextX, by + kPadY, TextStyle{
-            kNameSize, true, SDL_Color{ 255, 255, 115, 255 }, TextAlign::Left, true, 255 });
+        TextRender::Get().Draw(name, bx + kTipTextX, by + kTipPadY, TextStyle{
+            kTipNameSize, true, SDL_Color{ 255, 255, 115, 255 }, TextAlign::Left, true, 255 });
     }
 
-    int y = by + kPadY + 24;
-    for (auto& line : lines)
+    int y = by + kTipPadY + 24;
+    for (auto& line : L.lines)
     {
-        int x = bx + kTextX;
+        int x = bx + kTipTextX;
         for (auto& seg : line)
         {
             if (!seg.text.empty())
             {
                 TextRender::Get().Draw(seg.text, x, y, TextStyle{
-                    kSize, false, seg.color, TextAlign::Left, true, 255 });
-                x += TextRender::Get().Width(seg.text, kSize, false);
+                    kTipSize, false, seg.color, TextAlign::Left, true, 255 });
+                x += TextRender::Get().Width(seg.text, kTipSize, false);
             }
         }
-        y += kLineH;
+        y += kTipLineH;
     }
 
     // 印章画在图标左上角（lua 提示控件:显示 → 先图标后印章，(x+5,y+5)）
     //   文字取物品类别：法宝窗口传 '法宝'；其余按名字推（装备库=装备 / 道具脚本类别 / 道具）
     DrawCategoryStamp(renderer, bx + 5, by + 5,
                       (category == "法宝") ? std::string("法宝") : CategoryLabel(name));
+}
+} // namespace
+
+int MeasureHeight(const std::string& desc, const std::string& attr, bool noTrade)
+{
+    return BuildTipLayout(desc, attr, noTrade).boxH;
+}
+
+int DrawAt(SDL_Renderer* renderer, Was& tipWas, const std::string& name,
+           const std::string& desc, const std::string& attr, int iconItemId,
+           int x, int y,
+           const std::function<SDL_Texture*(int)>& iconProvider,
+           const std::string& category, bool noTrade)
+{
+    if (!renderer || name.empty()) return 0;
+    TipLayout L = BuildTipLayout(desc, attr, noTrade);
+    DrawTipAt(renderer, tipWas, name, iconItemId, x, y, L, iconProvider, category);
+    return L.boxH;
+}
+
+void Draw(SDL_Renderer* renderer,
+          Was& tipWas,
+          const std::string& name,
+          const std::string& desc,
+          const std::string& attr,
+          int iconItemId,
+          int anchorX, int anchorY,
+          int screenW, int screenH,
+          const std::function<SDL_Texture*(int)>& iconProvider,
+          const std::string& category,
+          bool noTrade,
+          bool centerScreen)
+{
+    if (!renderer || name.empty()) return;
+
+    TipLayout L = BuildTipLayout(desc, attr, noTrade);
+    const int boxH = L.boxH;
+
+    // lua 提示控件:置中心(-x,-y)，调用方给的是已经按 lua 加过偏移的锚点
+    int bx = anchorX;
+    int by = anchorY;
+    // 屏幕居中显示（聊天栏道具提示等）：按提示框实际大小摆到屏幕正中
+    if (centerScreen && screenW > 0 && screenH > 0)
+    {
+        bx = (screenW - kTipBoxW) / 2;
+        by = (screenH - boxH) / 2;
+    }
+    if (screenW > 0 && bx + kTipBoxW > screenW) bx = screenW - kTipBoxW;
+    if (screenH > 0 && by + boxH  > screenH) by = screenH - boxH;
+    if (bx < 0) bx = 0;
+    if (by < 0) by = 0;
+
+    DrawTipAt(renderer, tipWas, name, iconItemId, bx, by, L, iconProvider, category);
 }
 
 // ----------------------------------------------------------------------------

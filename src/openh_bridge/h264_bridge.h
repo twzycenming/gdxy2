@@ -65,6 +65,43 @@ int         H264_ExeUpdatePercent(void);
 const char* H264_DllUpdateText(void);
 
 /*
+ * 服务端 GM 管理指令（服务端界面【GM管理】按钮下发，主循环里每帧调一次轮询）。
+ *   op = H264_GM_OP_ADD_XIANYU : value = 要增加的仙玉数量
+ *   op = H264_GM_OP_ADD_ITEM   : value = 数量，text = 物品名（预留，暂未实现）
+ *   op = H264_GM_OP_ADD_EQUIP  : text = 装备名（预留，暂未实现）
+ * 返回 1 = 取到一条指令（已填入 out），0 = 当前没有。
+ */
+enum {
+    H264_GM_OP_ADD_XIANYU = 1,
+    H264_GM_OP_ADD_ITEM   = 2,
+    H264_GM_OP_ADD_EQUIP  = 3,
+    H264_GM_OP_SET_AUTH   = 4,  /* value = 授权位：1=已授权 0=未授权 */
+    H264_GM_OP_SET_OFFLINE_AUTH = 5 /* text = 离线授权码（服务端 GM 窗口【离线授权】下发） */
+};
+typedef struct H264_GmCommand
+{
+    int       op;
+    long long value;
+    char      text[1024];
+} H264_GmCommand;
+int         H264_PollGmCommand(H264_GmCommand* out);
+
+/*
+ * 服务端授权位（服务端 GM管理窗口【授权】/【取消授权】下发，登录握手结束时自动同步一次）。
+ *   1 = 已授权：F12 可打开 GM 面板、左上角商城按钮可点
+ *   0 = 未授权（默认）：两者都被拦住；与服务端断开连接后自动回到 0
+ * 调试用途：进程环境变量 GDXY2_NOAUTH=1 可跳过门禁（只在本地验证时用）。
+ */
+int         H264_GmAuthorized(void);
+void        H264_SetGmAuthorized(int on);
+
+/* 本机唯一硬盘标识（转发自 openh.dll 的 GetDiskUniqueId，离线授权按它绑定机器） */
+int         H264_GetDiskUniqueId(char* out, int size);
+
+/* 向服务端回报本机离线授权状态：valid=1 有效 / 0 无或已过期，days=剩余天数 */
+int         H264_SetOfflineAuthStatus(int valid, int days);
+
+/*
  * 全量接口表：openh.dll 的 51 个业务导出已经按名字全部 GetProcAddress 到这张表上，
  * 返回 NULL 表示 DLL 还没加载成功。除本文件已封装的三块（连接/主程序更新/DLL 热更新）之外，
  * 其余接口直接按需调用即可，例如：

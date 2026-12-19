@@ -10,6 +10,7 @@
 //   · RefreshXunfangNpc       寻芳幻境
 //   · RefreshDigongNpc        地宫挑战
 //   · RefreshDatuNpc          打图任务（逃犯）
+//   · RefreshIslandNpc        海岛寻人（珊瑚海岛的找人 NPC）
 //   · RefreshFieldEventNpc    野外活动怪（灶神 / 扫晴娘）
 //   · RefreshShimenNpc        师门弟子
 //   · RefreshDishaNpc         地煞星
@@ -64,6 +65,7 @@ void RefreshChainNpc(NpcSpawnCtx& c);
 void RefreshXunfangNpc(NpcSpawnCtx& c);
 void RefreshDigongNpc(NpcSpawnCtx& c);
 void RefreshDatuNpc(NpcSpawnCtx& c);
+void RefreshIslandNpc(NpcSpawnCtx& c);
 void RefreshFieldEventNpc(NpcSpawnCtx& c);
 void RefreshShimenNpc(NpcSpawnCtx& c);
 void RefreshDishaNpc(NpcSpawnCtx& c);

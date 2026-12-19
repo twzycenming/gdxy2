@@ -31,6 +31,8 @@
 #include "Was.h"
 #include "WasButton.h"
 
+class Image;
+
 class ChatBox
 {
 public:
@@ -139,6 +141,9 @@ public:
     //   其它任意串 → 交给 SetLinkHandler 注册的回调（对应 lua 的 #m(回调) 段）
     using LinkHandler = std::function<void(const std::string& link)>;
     static void SetLinkHandler(LinkHandler h);
+    // #[召唤兽名$summon:nid#] → 打开召唤兽窗口并选中该召唤兽（lua 文本回调左键弹起 t==2）
+    using SummonLinkHandler = std::function<void(const std::string& nid)>;
+    static void SetSummonLinkHandler(SummonLinkHandler h);
 
 private:
 
@@ -235,11 +240,13 @@ private:
     Was                bigCloseSpr_;
     bool               bigCloseReady_ = false;
 
-    // 道具信息浮窗（点击 #[道具名$item:ID#] 弹出，对应 lua 的 鼠标\物品.lua 提示控件）
+    // 道具信息浮窗（点击 #[道具名$item:ID#] 弹出，共用 BagWindow 同款 ItemTip 富文本提示框）
     bool               linkTipOpen_ = false;
-    SDL_Rect           linkTip_{ 0, 0, 0, 0 };
     int                linkTipItemId_ = -1;
     std::string        linkTipName_;
     std::string        linkTipDesc_;
-    RichText           linkTipDescRt_;     // 描述按 240 宽折行排版
+    int                linkTipClickX_ = 0;   // 点击时的鼠标位置（提示框按 lua 口径摆在 +50,+50）
+    int                linkTipClickY_ = 0;
+    Was                linkTipWas_;          // 提示底框 透明框_2.tcp（同 BagWindow）
+    Image*             linkTipIcon_ = nullptr;   // 道具 120x120 图标（按需加载，切道具时释放旧的）
 };

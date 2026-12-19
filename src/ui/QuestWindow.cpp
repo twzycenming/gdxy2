@@ -12,6 +12,7 @@
 #include "core/QuestStore.hpp"    // 任务详情模板填充（打海盗 位置/怪名/剩余分钟）
 #include "core/GangQuest.hpp"     // 帮派任务：分类/位置/剩余分钟的详情
 #include "core/Datu.hpp"          // 打图任务：详情要位置+怪名+倒计时
+#include "core/IslandFind.hpp"    // 海岛寻人：详情要位置+找人目标+倒计时
 #include "core/QuestChain.hpp"    // 任务链：详情两段链接（战斗目标 / 复命 NPC）
 #include "core/Digong.hpp"        // 地宫挑战：详情要幻境坐标
 #include "core/NpcAutoLink.hpp"   // 剧情任务详情里的 NPC 名字 → #m 寻路链接
@@ -32,6 +33,7 @@ std::string QuestDetailOf(const std::string& name, long long roleId)
 {
     std::string t;
     if (name == Datu::kQuestName)             t = Datu::DetailText(roleId);
+    else if (name == IslandFind::kQuestName)  t = IslandFind::DetailText(roleId);
     else if (name == QuestChain::kQuestName)  t = QuestChain::DetailText(roleId);
     else if (name == Digong::kQuestName)      t = Digong::DetailText(roleId);
     else if (name == GangQuest::kQuest)       t = GangQuest::DetailText(roleId);
@@ -482,10 +484,8 @@ bool QuestWindow::IsInWindow(int mx, int my) const
 
 bool QuestWindow::IsDragArea(int mx, int my) const
 {
-    // 顶部标题带可拖动（关闭按钮区域除外）
-    if (!IsInWindow(mx, my)) return false;
-    if (closeBtn_ && closeBtn_->HitTest(mx, my)) return false;
-    return my < windowY + 26;
+    // 全窗空白可拖（lua 窗口口径）；任务行/详情滚动条/关闭按钮会认领按下
+    return IsInWindow(mx, my);
 }
 
 // 详情文本里的 #m(...) 命中（口径同 NpcDialog::HitLink：

@@ -46,6 +46,7 @@ public:
 
     void Render() override;
     bool HandleEvent(const SDL_Event& e) override;
+    void Close() override;
 
     // 自检用：强制把提示框挂到某一格（不依赖真实鼠标事件）
     void DebugHoverSlot(int slotIndex, int mx, int my)
@@ -73,6 +74,8 @@ public:
 
     // 事件：某个格子要求拆分（调用方负责弹拆分窗并回调 Inventory::Split）
     std::function<void(int slotIndex, int count)> OnRequestSplit;
+    // 事件：Shift+左键道具 = 把 [道具名] 插入聊天输入框（lua 道具网格:左键弹起 → 界面层:输入对象）
+    std::function<void(int itemId, const std::string& name)> OnRequestItemToChat;
     // 事件：图标上右键 = 使用物品（lua 道具网格:右键弹起 → 角色_物品使用）
     std::function<void(int slotIndex)> OnUseSlot;
     // 事件：背包格子里的"装备"右键 = 穿上（lua 角色_物品使用 返回 3 到装备）
@@ -125,6 +128,12 @@ private:
     int  PageCount() const;                // lua 角色_包裹数量()：转生+1（1..4 页）
     int  EquipSlotAt(int mx, int my) const; // 命中装备网格部位（1..12，-1 未命中/隐藏格）
     void BattlePick(int slotIndex);        // 战斗选药（只有"战斗是否可用"能选）
+
+    // lua 道具.lua:19-28（前显示 / 置动画模型）
+    //   前显示 → self.动画:显示(x + 280, y + 140)
+    //   置动画模型(原形) → 动作{外形=原形, 模型='attack'} + 置循环(true)
+    void EnsureAttackAnim();               // 按当前角色外形装载/切换 attack.tcp（失败/同形不重读）
+    void DrawRoleAttackAnim();             // 前显示：窗口内 (280,140) 画一帧
 
     // lua 图标：item/item120/<编号>.tga（120x120），按需装载并缓存；
     // 背包最多 24 格，缓存量有界，关窗口时统一释放
@@ -201,4 +210,10 @@ private:
 
     int screenW_ = 0;
     int screenH_ = 0;
+
+    // 道具窗右上角的角色攻击动画（lua 道具:置动画模型 → 对象/基类/动作 模型='attack'）
+    //   animShape_ > 0 = 已按该外形装好；< 0 = 该外形读不到/解析失败，别再每帧重读盘
+    std::unique_ptr<Was> animWas_;
+    int  animShape_  = 0;
+    bool animNoteLogged_ = false;
 };

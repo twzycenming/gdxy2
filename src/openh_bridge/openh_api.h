@@ -119,7 +119,13 @@ typedef struct _OPENH_FILE_INFO
     X(int,         CaptureScreenToBMP,       (const char*))                                     \
     X(int,         SetVideoParams,           (unsigned int, unsigned int, unsigned int))        \
     X(int,         GetVideoParams,           (unsigned int*, unsigned int*, unsigned int*))     \
-    X(int,         SetAudioBitrate,          (int, int))
+    X(int,         SetAudioBitrate,          (int, int))                                      \
+    /* ---- 本机唯一硬盘标识（离线授权 / 服务端授权键）---- */                               \
+    X(int,         GetDiskUniqueId,          (char*, int))                                  \
+    /* ---- 离线授权状态回报（服务端 GM 窗口据此显示 已授权/硬盘ID|天数）---- */             \
+    X(int,         SetOfflineAuthStatus,     (int, int))                                    \
+    /* ---- 客户端 exe 版本号（登录上报给服务端在线列表）---- */                                \
+    X(void,        SetClientVersion,         (const char*))
 
 #define OPENH_TYPEDEF(RET, NAME, ARGS) typedef RET (__cdecl *PFN_##NAME) ARGS;
 OPENH_API_LIST(OPENH_TYPEDEF)

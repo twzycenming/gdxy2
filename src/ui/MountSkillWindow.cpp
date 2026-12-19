@@ -169,8 +169,8 @@ bool MountSkillWindow::IsInWindow(int mx, int my) const
 
 bool MountSkillWindow::IsDragArea(int mx, int my) const
 {
-    return IsInWindow(mx, my) && my < windowY + 24 &&
-           !(mx >= windowX + kPanelW - 26 && my < windowY + 24);
+    // 全窗空白可拖（lua 窗口口径）；关闭按钮自己认领按下
+    return IsInWindow(mx, my);
 }
 
 void MountSkillWindow::OnMove()

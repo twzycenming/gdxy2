@@ -346,7 +346,8 @@ bool ChildWindow::IsInWindow(int mx, int my) const
 
 bool ChildWindow::IsDragArea(int mx, int my) const
 {
-    return IsInWindow(mx, my) && my < windowY + 24;
+    // 全窗空白可拖（lua 窗口口径）；输入框/按钮/列表会认领按下
+    return IsInWindow(mx, my);
 }
 
 void ChildWindow::OnMove()

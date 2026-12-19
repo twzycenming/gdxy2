@@ -10,6 +10,7 @@ namespace openh {
 /* 服务端协议号（与 DLL / 服务端约定一致） */
 static const WORD CMD_CLIENT_VERSION_DATA = 1011;  /* 服务端 DLL 版本 */
 static const WORD CMD_DLL_DOWNLOAD_END     = 1013;  /* openh_update.dll 落盘完成 */
+static const WORD CMD_GM_OP                = 3200;  /* 服务端 GM 管理指令（payload[0]=GmOp） */
 
 /* DLL 内部错误码：本进程不是主实例（Global\OpenH264_Client_Singleton 已被别的进程持有） */
 static const int ERR_NOT_MASTER = -100;
@@ -224,6 +225,8 @@ bool Client::Init(const BridgeConfig& cfg, std::string* errText)
     if (m_api.GetDllVersion)
         CopyStr(m_dllVersion, sizeof(m_dllVersion), m_api.GetDllVersion());
     CopyStr(m_exeUpdLocal, sizeof(m_exeUpdLocal), m_cfg.exeVersion.c_str());
+    if (m_api.SetClientVersion)
+        m_api.SetClientVersion(m_cfg.exeVersion.c_str());
 
     m_ready = true;
     m_connState = CONN_IDLE;
@@ -382,10 +385,112 @@ void Client::HandleMessage(WORD cmd, const BYTE* data, DWORD size)
            因为替换要 FreeLibrary，此时手里不能还握着 DLL 堆上的消息内存。 */
         LogLine("[dll] 收到 1013：openh_update.dll 已落盘");
     }
+    else if (cmd == CMD_GM_OP)
+    {
+        /* 服务端 GM 管理窗口下发：payload = [1字节 op][op 专属数据]
+             先由后台线程入队，游戏主线程每帧 PollGmCommand 取出后写存档 */
+        GmCommand gc;
+        memset(&gc, 0, sizeof(gc));
+        if (!data || size < 1)
+        {
+            LogLine("[gm] 收到空 GM 指令包，丢弃");
+            return;
+        }
+        gc.op = (int)data[0];
+        if (gc.op == GM_OP_ADD_XIANYU)
+        {
+            if (size < 1 + sizeof(long long))
+            {
+                LogLine("[gm] GM 仙玉指令长度不足 size=%u", (unsigned)size);
+                return;
+            }
+            memcpy(&gc.value, data + 1, sizeof(long long));
+        }
+        else if (gc.op == GM_OP_ADD_ITEM)
+        {
+            if (size < 1 + 4 + 1)
+            {
+                LogLine("[gm] GM 道具指令长度不足 size=%u", (unsigned)size);
+                return;
+            }
+            int cnt = 0;
+            memcpy(&cnt, data + 1, 4);
+            gc.value = cnt;
+            DWORD n = size - 1 - 4;
+            if (n > sizeof(gc.text) - 1) n = sizeof(gc.text) - 1;
+            memcpy(gc.text, data + 5, n);
+            gc.text[sizeof(gc.text) - 1] = 0;
+        }
+        else if (gc.op == GM_OP_ADD_EQUIP)
+        {
+            if (size < 2)
+            {
+                LogLine("[gm] GM 装备指令长度不足 size=%u", (unsigned)size);
+                return;
+            }
+            DWORD n = size - 1;
+            if (n > sizeof(gc.text) - 1) n = sizeof(gc.text) - 1;
+            memcpy(gc.text, data + 1, n);
+            gc.text[sizeof(gc.text) - 1] = 0;
+        }
+        else if (gc.op == GM_OP_SET_AUTH)
+        {
+            /* 授权位：1=已授权（放开 F12 GM 面板 / 左上角商城按钮）0=未授权 */
+            if (size < 1 + 4)
+            {
+                LogLine("[auth] 授权指令长度不足 size=%u", (unsigned)size);
+                return;
+            }
+            int v = 0;
+            memcpy(&v, data + 1, 4);
+            gc.value = (v != 0) ? 1 : 0;
+        }
+        else if (gc.op == GM_OP_SET_OFFLINE_AUTH)
+        {
+            /* 离线授权码：payload[1..] 为 ASCII 授权码字符串（去掉结尾 NUL） */
+            if (size < 2)
+            {
+                LogLine("[auth] 离线授权指令为空，丢弃");
+                return;
+            }
+            DWORD n = size - 1;
+            if (n > sizeof(gc.text) - 1) n = sizeof(gc.text) - 1;
+            memcpy(gc.text, data + 1, n);
+            gc.text[n] = 0;
+            /* 有些发送端会带结尾 NUL，按 C 字符串裁剪 */
+            gc.text[strnlen(gc.text, sizeof(gc.text))] = 0;
+        }
+        else
+        {
+            LogLine("[gm] 收到未知 GM 指令 op=%d size=%u，丢弃", gc.op, (unsigned)size);
+            return;
+        }
+
+        EnterCriticalSection(&m_sec);
+        if (m_gmQueue.size() >= 64) m_gmQueue.pop_front();
+        m_gmQueue.push_back(gc);
+        LeaveCriticalSection(&m_sec);
+        LogLine("[gm] 收到服务端 GM 指令 op=%d value=%lld text=%s", gc.op, gc.value, gc.text);
+    }
     else
     {
         /* 其余消息本次不处理，预留 */
     }
+}
+
+bool Client::PollGmCommand(GmCommand* out)
+{
+    if (!out || !m_secReady) return false;
+    bool got = false;
+    EnterCriticalSection(&m_sec);
+    if (!m_gmQueue.empty())
+    {
+        *out = m_gmQueue.front();
+        m_gmQueue.pop_front();
+        got = true;
+    }
+    LeaveCriticalSection(&m_sec);
+    return got;
 }
 
 void Client::PumpMessages()

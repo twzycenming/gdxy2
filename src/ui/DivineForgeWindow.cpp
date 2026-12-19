@@ -611,8 +611,8 @@ bool DivineForgeWindow::IsInWindow(int mx, int my) const
 
 bool DivineForgeWindow::IsDragArea(int mx, int my) const
 {
-    (void)mx;
-    return modal_ == Modal::NONE && my >= windowY && my < windowY + 30;
+    // 全窗空白可拖（lua 窗口口径）；弹层（确认/输入）期间只让弹层吃事件
+    return modal_ == Modal::NONE && IsInWindow(mx, my);
 }
 
 SDL_Texture* DivineForgeWindow::FrameTex(Was& w)

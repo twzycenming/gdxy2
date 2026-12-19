@@ -47,6 +47,7 @@ namespace QuestStore
     {
         int         mapId = 0;
         int         gx = 0, gy = 0;      // 真坐标（格）
+        int         shape = 0;           // 任务 NPC 外形（lua self.NPC.外形，如海岛寻人 3002）
         std::string loc;                 // "东海渔村(36,88)"（lua self.位置）
         std::string name;                // 怪名（lua self.怪名）
         long long   expireAt = 0;        // 到期时间戳（lua self.时间 = os.time() + ttl）

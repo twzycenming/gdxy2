@@ -6,6 +6,7 @@
 #include "InfoBar.h"
 #include "Was.h"
 #include "WasButton.h"
+#include "DropDown.h"
 
 struct RoleInfo;
 
@@ -112,11 +113,11 @@ private:
     WasButton* heroes[HERO_COUNT];
     int offsetX[HERO_COUNT];
 
-    // 频道按钮：6 张精灵（当前/队伍/帮派/世界/ＧＭ/私聊）+ 弹出列表底图
+    // 频道按钮：6 张精灵（当前/队伍/帮派/世界/ＧＭ/私聊）+ 公共下拉框（border.tcp）
     static const int CHANNEL_COUNT = 6;
-    Was        channelSpr_[CHANNEL_COUNT];
-    Was        channelMenuBg_;
-    WasButton  channelbt;
+    Was         channelSpr_[CHANNEL_COUNT];
+    WasButton   channelbt;
+    DropDownMenu channelDrop_;          // 公共下拉框（与系统设置分辨率下拉共用 DropDownMenu）
     bool       channelReady_ = false;
     int        channelSpriteIdx_ = -1;
     bool       channelMenuOpen_ = false;

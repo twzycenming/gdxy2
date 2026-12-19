@@ -26,6 +26,8 @@ class Was;
 
 namespace ItemTip
 {
+const int kWidth = 310;   // 提示框固定宽（并排对比摆位用）
+
 // lua 物品:取描述() 的「装备」分支：等级需求/属性要求/基本属性/耐久/制作人
 std::string BuildEquipDescText(const LuaValue& d);
 
@@ -36,6 +38,21 @@ std::string CategoryLabel(const std::string& name);
 // 提示左上角的「四字印章框」（lua 物品.lua: 印章 = 四字印章框拉伸 utf8.len(类别)*16+4，
 //   红字 14 号居中）；category 为空不画。贴图跟随渲染器只加载一次。
 void DrawCategoryStamp(SDL_Renderer* renderer, int x, int y, const std::string& category);
+
+// 只计算提示框高度（宽固定 310，高 = 文本行数 + 最小 160），不算位置
+int MeasureHeight(const std::string& desc, const std::string& attr, bool noTrade = false);
+
+// 按指定左上角 (x,y) 直接画（不自动夹屏，供装备左右对比这种并排提示框用）；返回框高
+int DrawAt(SDL_Renderer* renderer,
+           Was& tipWas,
+           const std::string& name,
+           const std::string& desc,
+           const std::string& attr,
+           int iconItemId,
+           int x, int y,
+           const std::function<SDL_Texture*(int)>& iconProvider,
+           const std::string& category = std::string(),
+           bool noTrade = false);
 
 // iconProvider(itemId) 返回物品图标纹理（由调用窗口用已有缓存提供）
 // category: lua 的 类别；填 "法宝" 时名称按 lua 用 13 号红字
@@ -50,5 +67,6 @@ void Draw(SDL_Renderer* renderer,
           int screenW, int screenH,
           const std::function<SDL_Texture*(int)>& iconProvider,
           const std::string& category = std::string(),
-          bool noTrade = false);
+          bool noTrade = false,
+          bool centerScreen = false);
 } // namespace ItemTip

@@ -49,91 +49,6 @@ const int kBagX = 15, kBagY = 238;     // 物品网格
 const int kCellW = 50, kCellH = 50;
 const int kBagCols = 6, kBagRows = 4;  // lua 创建格子(50,50,1,1,4,6) → 6 列 4 行
 
-// ---- lua 富文本（#r 换行，#Y/#R/#G/#W/#B/#cRRGGBB 颜色）----
-struct TextSeg
-{
-    std::string text;
-    SDL_Color   color;
-};
-
-SDL_Color MarkupColor(char code)
-{
-    switch (code)
-    {
-    case 'G': return SDL_Color{  90, 240,  90, 255 };
-    case 'Y': return SDL_Color{ 255, 230,  90, 255 };
-    case 'R': return SDL_Color{ 255,  90,  90, 255 };
-    case 'W': return SDL_Color{ 240, 230, 190, 255 };
-    case 'B': return SDL_Color{ 120, 200, 255, 255 };
-    case 'C': return SDL_Color{ 110, 235, 235, 255 };   // lua #C（青，物品说明里「【提示】」后那段）
-    case 'K': return SDL_Color{  40,  30,  20, 255 };   // lua #K（黑，深底上基本不用）
-    default:  return SDL_Color{ 240, 230, 190, 255 };
-    }
-}
-
-// 把一行 lua 富文本拆成带颜色的片段；"##" 是转义出来的 #
-void ParseSegments(const std::string& line, std::vector<TextSeg>& out)
-{
-    SDL_Color cur{ 240, 230, 190, 255 };
-    std::string buf;
-    for (size_t i = 0; i < line.size(); )
-    {
-        if (line[i] == '#' && i + 1 < line.size())
-        {
-            const char n = line[i + 1];
-            if (n == '#')
-            {
-                buf += '#';
-                i += 2;
-                continue;
-            }
-            if (n == 'c' && i + 7 < line.size() + 0 && i + 7 <= line.size())
-            {
-                // #cRRGGBB
-                bool hex = true;
-                int r = 0, g = 0, b = 0;
-                const char* p = line.c_str() + i + 2;
-                if ((size_t)(p - line.c_str()) + 6 <= line.size())
-                {
-                    for (int k = 0; k < 6; ++k)
-                    {
-                        int v = -1;
-                        char ch = p[k];
-                        if (ch >= '0' && ch <= '9') v = ch - '0';
-                        else if (ch >= 'a' && ch <= 'f') v = ch - 'a' + 10;
-                        else if (ch >= 'A' && ch <= 'F') v = ch - 'A' + 10;
-                        else { hex = false; break; }
-                        if (k < 2)      r = r * 16 + v;
-                        else if (k < 4) g = g * 16 + v;
-                        else            b = b * 16 + v;
-                    }
-                }
-                else
-                {
-                    hex = false;
-                }
-                if (hex)
-                {
-                    if (!buf.empty()) { out.push_back(TextSeg{ buf, cur }); buf.clear(); }
-                    cur = SDL_Color{ (Uint8)r, (Uint8)g, (Uint8)b, 255 };
-                    i += 8;
-                    continue;
-                }
-            }
-            if (strchr("GRYWBCK", n))
-            {
-                if (!buf.empty()) { out.push_back(TextSeg{ buf, cur }); buf.clear(); }
-                cur = MarkupColor(n);
-                i += 2;
-                continue;
-            }
-        }
-        buf += line[i];
-        ++i;
-    }
-    if (!buf.empty()) out.push_back(TextSeg{ buf, cur });
-}
-
 // lua 数据库\装备属性_共用.lua 的 _整数范围：这些键按 %.0f 显示，其余按 %.1f%%
 bool IsIntEquipAttr(const std::string& k)
 {
@@ -257,55 +172,6 @@ std::string BuildEquipDescText(const LuaValue& d)
         out += t[i];
     }
     return out;
-}
-
-// 按像素宽度折行（UTF-8 逐字），返回每行的片段列表
-//   一行里会夹多个颜色段（例「【提示】#C直接使用此内丹…」），
-//   宽度必须按整行累计（已落盘的段 + 当前段）；只看当前段会把整行撑出提示框。
-void WrapLine(const std::vector<TextSeg>& segs, int size, int maxW,
-              std::vector<std::vector<TextSeg>>& out)
-{
-    std::vector<TextSeg> curLine;
-    std::string curStr;
-    SDL_Color curColor = segs.empty() ? SDL_Color{ 240, 230, 190, 255 } : segs[0].color;
-    int lineW = 0;                       // 当前行已占宽度（含 curStr）
-
-    for (auto& s : segs)
-    {
-        for (size_t i = 0; i < s.text.size(); )
-        {
-            size_t n = 1;
-            unsigned char c = (unsigned char)s.text[i];
-            if (c >= 0xF0) n = 4;
-            else if (c >= 0xE0) n = 3;
-            else if (c >= 0xC0) n = 2;
-            if (i + n > s.text.size()) n = 1;
-            const std::string word = s.text.substr(i, n);
-            i += n;
-
-            const int wWord = TextRender::Get().Width(word, size, false);
-            if (lineW + wWord > maxW && lineW > 0)
-            {
-                if (!curStr.empty()) curLine.push_back(TextSeg{ curStr, curColor });
-                curStr.clear();
-                out.push_back(curLine);
-                curLine.clear();
-                lineW = 0;
-            }
-            if (curStr.empty()) curColor = s.color;
-            curStr += word;
-            lineW += wWord;
-        }
-        // 片段结束：颜色变了就先落盘（同一行继续，宽度不清零）
-        if (!curStr.empty())
-        {
-            curLine.push_back(TextSeg{ curStr, curColor });
-            curStr.clear();
-            curColor = s.color;
-        }
-    }
-    if (!curStr.empty()) curLine.push_back(TextSeg{ curStr, curColor });
-    if (!curLine.empty()) out.push_back(curLine);
 }
 
 } // namespace
@@ -851,8 +717,9 @@ bool BagWindow::IsInWindow(int mx, int my) const
 
 bool BagWindow::IsDragArea(int mx, int my) const
 {
-    // 顶部 24px 空白带可拖动
-    return IsInWindow(mx, my) && my < windowY + 24;
+    // lua 口径（道具.lua + GUI窗口:发送消息 '左键按住'）：整窗空白都能拖。
+    //   格子上按下会被道具网格认领（UIManager 据此撤销待命），空白处才挪窗。
+    return IsInWindow(mx, my);
 }
 
 // 指针层：悬停在可点的物品格 / 装备格上 → 调用方切手指形状 c.tca
@@ -921,7 +788,10 @@ bool BagWindow::HandleEvent(const SDL_Event& e)
                 return true;
             }
             if (e.button.button == SDL_BUTTON_LEFT && IsInWindow(e.button.x, e.button.y))
+            {
+                KeepPendingDrag();                // 战斗里这块空白也能拖窗
                 return true;                      // 窗口内空白：吃掉，别落到战斗菜单/地图
+            }
             // 右键空白：交回基类 → 右键关窗（和 lua 道具窗同一口径）
         }
 
@@ -1121,12 +991,29 @@ bool BagWindow::HandleEvent(const SDL_Event& e)
 
         if (idx >= 0 && idx < (int)slots_.size())
         {
-            // lua 左键 = 拿起/选中（使用在右键）；Shift+左键 仍是拆分
-            selected_ = idx;
-            const bool shift = (SDL_GetModState() & KMOD_SHIFT) != 0;
-            if (shift && slots_[idx].count > 1)
+            // lua 道具网格:左键弹起：Shift+左键 = 把道具 [名称] 插入聊天输入框（不拿起、不选中）
+            const bool shift = !battleMode_ && (SDL_GetModState() & KMOD_SHIFT) != 0;
+            if (shift)
             {
-                Log("[BAG] Shift+左键 格%d id=%d x%d → 请求拆分\n",
+                std::string nm = slots_[idx].name;
+                if (nm.empty())
+                {
+                    if (const ItemDef* idef = ItemById(slots_[idx].itemId)) nm = idef->name;
+                }
+                Log("[BAG] Shift+左键 格%d id=%d %s → 插入聊天输入框\n",
+                    cell + 1, slots_[idx].itemId, nm.c_str());
+                if (OnRequestItemToChat) OnRequestItemToChat(slots_[idx].itemId, nm);
+                suppressPick_ = true;   // 这次抬起不要进入拿起状态
+                consumed = true;
+                Layout();
+                return true;
+            }
+            // lua 左键 = 拿起/选中（使用在右键）；Alt+左键 仍是拆分
+            selected_ = idx;
+            const bool alt = (SDL_GetModState() & KMOD_ALT) != 0;
+            if (alt && slots_[idx].count > 1)
+            {
+                Log("[BAG] Alt+左键 格%d id=%d x%d → 请求拆分\n",
                     cell + 1, slots_[idx].itemId, slots_[idx].count);
                 if (OnRequestSplit) OnRequestSplit(idx, slots_[idx].count);
             }
@@ -1134,6 +1021,7 @@ bool BagWindow::HandleEvent(const SDL_Event& e)
         }
         else if (IsInWindow(mx, my))
         {
+            KeepPendingDrag();  // 空白处按下：这一下照样能拖窗（lua 空白拖动口径）
             consumed = true;   // 窗口内的空白点击也不往下传
         }
     }
@@ -1232,6 +1120,79 @@ bool BagWindow::HandleEvent(const SDL_Event& e)
     return consumed;
 }
 
+// ============================================================================
+//  道具窗右上角的角色 attack 动画（lua 界面\窗口\道具\道具.lua）
+//    :19-23 前显示    → self.动画:显示(x + 280, y + 140)
+//    :25-28 置动画模型 → 动作{外形 = id or __rol.原形, 模型 = 'attack'} + 置循环(true)
+//    :477  打开窗口    → 道具:置动画模型(原形)
+//  外形来源：lua 的 __rol.原形 ← 服务端 角色_打开物品窗口 返回的「原形」；
+//    本工程取「角色」表 外形 列（缺省退回 数据 blob 的 外形），与地图层取角色同一口径。
+//  只解析这一份 attack.tcp：外形不变就复用，换外形 / 关窗时释放旧纹理，峰值常驻一份。
+// ============================================================================
+void BagWindow::EnsureAttackAnim()
+{
+    if (!renderer) return;
+
+    int shape = 0;
+    if (role_)
+    {
+        shape = (int)role_->DBNum("外形");
+        if (shape <= 0) shape = (int)role_->DataNum("外形");
+    }
+    if (shape <= 0)
+    {
+        if (!animNoteLogged_)
+        {
+            animNoteLogged_ = true;
+            Log("[BAG] 角色外形未知（角色表列 / 数据 blob 都没有 外形），右上不画 attack 动画\n");
+        }
+        return;
+    }
+    // 同形已装好、或这个外形已知读不到/解析失败 → 都不重复读盘
+    if (animShape_ == shape || animShape_ == -shape) return;
+
+    if (animWas_) { animWas_.reset(); animShape_ = 0; }
+
+    char rel[64];
+    snprintf(rel, sizeof(rel), "shape/char/%04d/attack.tcp", shape);
+    std::vector<uint8_t> buf;
+    if (!ReadLooseRes(rel, buf))
+    {
+        animShape_ = -shape;
+        Log("[BAG] 外形 %d 的 %s 读不到（窗口右上不画动画）\n", shape, rel);
+        return;
+    }
+    Uint32 t0 = SDL_GetTicks();
+    std::unique_ptr<Was> w(new Was());
+    if (!w->LoadFromMemory(renderer, buf.data(), buf.size()))
+    {
+        animShape_ = -shape;
+        Log("[BAG] 外形 %d 的 attack.tcp 解析失败（%zu 字节）\n", shape, buf.size());
+        return;
+    }
+    w->SetLoop(true);        // lua 置循环(true)：attack 循环播
+    w->Play();
+    animWas_   = std::move(w);
+    animShape_ = shape;
+    Log("[BAG] 右上 attack 动画 外形=%d（%zu KB，%d 帧，%ums）\n",
+        shape, buf.size() / 1024, animWas_->GetTotalFrames(), (unsigned)(SDL_GetTicks() - t0));
+}
+
+void BagWindow::DrawRoleAttackAnim()
+{
+    EnsureAttackAnim();
+    if (!animWas_) return;
+    animWas_->Update();      // lua 道具:更新 → 动画:更新(dt)；Was 自带按 SDL 时钟的走时
+    animWas_->Render(renderer, windowX + 280, windowY + 140);
+}
+
+void BagWindow::Close()
+{
+    UIWindow::Close();
+    // lua 关窗后再打开会重新 置动画模型；这里把纹理一起放掉，不留常驻
+    if (animWas_) { animWas_.reset(); animShape_ = 0; }
+}
+
 void BagWindow::Render()
 {
     if (!isOpen || !renderer) return;
@@ -1245,6 +1206,10 @@ void BagWindow::Render()
         UiDraw::Fill(renderer, windowX, windowY, kPanelW, kPanelH, 30, 22, 18, 235);
         UiDraw::Frame(renderer, windowX, windowY, kPanelW, kPanelH, 200, 170, 120);
     }
+
+    // ①.5 角色 attack 动画（lua 道具.lua:19-23 前显示 → 显示(x + 280, y + 140)）
+    //      「前显示」在 lua 里先于所有子控件，所以这里也画在背景之上、装备/物品图标之下
+    DrawRoleAttackAnim();
 
     TextStyle money;
     money.size  = 14;
@@ -1447,6 +1412,13 @@ void BagWindow::DrawTooltip(int slotIndex, int mx, int my)
 
     // ---- 装备：按 lua 物品:取描述() 读「物品」表 数据 blob，拼「等级需求/属性要求/基本属性/耐久/制作人」----
     std::string attr;
+    bool isEquipItem = false;
+    int  equipPart = 0;   // 装备所在部位（1..12，用于和装备栏同部位对比）
+    if (const EquipInfo* ei = EquipCatalog::ByName(name.c_str()))
+    {
+        isEquipItem = true;
+        equipPart = ei->part;
+    }
     const bool isFlagItem = (name == "飞行旗" || name == "高级飞行旗");
     if (isFlagItem && !s.nid.empty())
     {
@@ -1544,6 +1516,9 @@ void BagWindow::DrawTooltip(int slotIndex, int mx, int my)
                     d.Has(U("等级需求")) || d.Has(U("基本属性")) || d.Has(U("装备类别"));
                 if (isEquip)
                 {
+                    isEquipItem = true;
+                    if (equipPart <= 0 && d.Has(U("部位")))
+                        equipPart = (int)d[U("部位")].AsNum();
                     attr = BuildEquipDescText(d);
                     attrCache_[s.nid] = attr;
                     Log("[BAG] 装备提示 nid=%s 名称=%s 属性行=%d\n",
@@ -1557,6 +1532,53 @@ void BagWindow::DrawTooltip(int slotIndex, int mx, int my)
             else
                 Log("[BAG] 提示 格%d nid=%s 读数据 blob 失败: %s\n",
                     slotIndex, s.nid.c_str(), ItemStore::LastError().c_str());
+        }
+    }
+
+    // ---- 装备对比：背包装备 + 装备栏已有同部位装备 → 左边悬停装备，右边已装备 ----
+    if (isEquipItem && equipPart >= 1 && equipPart <= 12)
+    {
+        const DbItem* equipped = nullptr;
+        for (const DbItem& eq : equips_)
+        {
+            if ((eq.pos & ~ItemStore::kEquipFlag) == equipPart)
+            {
+                equipped = &eq;
+                break;
+            }
+        }
+        if (equipped)
+        {
+            const ItemDef* edef = ItemByName(equipped->name.c_str());
+            const std::string ename = !equipped->name.empty()
+                                    ? equipped->name
+                                    : (edef ? edef->name : "未知装备");
+            const std::string edesc = edef ? edef->desc : "";
+            const std::string eattr = BuildEquipDescText(equipped->data);
+            const int eicon = edef ? edef->id : 0;
+
+            int sw = screenW_, sh = screenH_;
+            if (renderer) SDL_GetRendererOutputSize(renderer, &sw, &sh);   // 窗口刚被拖大时用实时尺寸
+            const int gap = 4;
+            const int totalW = ItemTip::kWidth * 2 + gap;   // 310*2+4
+            const int lh = ItemTip::MeasureHeight(desc, attr, false);
+            const int rh = ItemTip::MeasureHeight(edesc, eattr, false);
+            const int totalH = std::max(lh, rh);
+            int x = mx + 50;
+            int y = my + 50;
+            if (sw > 0 && x + totalW > sw) x = sw - totalW;
+            if (sh > 0 && y + totalH > sh) y = sh - totalH;
+            if (x < 0) x = 0;
+            if (y < 0) y = 0;
+
+            auto provider = [this](int id) { return IconTexture(id); };
+            // 左：鼠标悬停的背包装备
+            ItemTip::DrawAt(renderer, tipWas_, name, desc, attr, s.itemId, x, y,
+                            provider, ItemTip::CategoryLabel(name));
+            // 右：装备栏里同部位的已装备道具
+            ItemTip::DrawAt(renderer, tipWas_, ename, edesc, eattr, eicon, x + ItemTip::kWidth + gap, y,
+                            provider, ItemTip::CategoryLabel(ename));
+            return;
         }
     }
 
@@ -1586,132 +1608,20 @@ void BagWindow::DrawEquipTooltip(int part, int mx, int my)
 }
 
 // 提示控件本体（lua 界面\鼠标\物品.lua:46 GUI控件:物品提示(x,y,t)）
+//   统一走 ui/ItemTip 的共用提示框（商城/购买/炼化/孩子窗同一份，聊天栏点道具链接也共用它），
+//   BagWindow 这里只负责把物品数据拼成 name/desc/attr/icon 再交给它画。
 void BagWindow::DrawTipPanel(const std::string& name, const std::string& desc,
                              const std::string& attr, int iconItemId, int mx, int my,
                              const std::string& category)
 {
-    const int kSize      = 13;
-    const int kNameSize  = 19;
-    const int kLineH     = 16;
-    const int kBoxW      = 310;
-    const int kIconSize  = 120;
-    const int kTextX     = 125;     // lua 提示文本 x
-    const int kTextW     = 185;     // lua 提示文本宽
-    const int kPadY      = 5;
-
-    // ---- 富文本分行：描述先按 #r，属性按 \n，再统一按 185 宽折行 ----
-    std::vector<std::vector<TextSeg>> lines;
-    auto pushRaw = [&](const std::string& rawIn)
-    {
-        std::vector<TextSeg> segs;
-        ParseSegments(rawIn, segs);
-        if (segs.empty()) return;
-        std::vector<std::vector<TextSeg>> wrapped;
-        WrapLine(segs, kSize, kTextW, wrapped);
-        for (auto& w : wrapped) lines.push_back(w);
-    };
-
-    if (!desc.empty())
-    {
-        std::string buf;
-        for (size_t i = 0; i < desc.size(); ++i)
-        {
-            if (desc[i] == '#' && i + 1 < desc.size() && desc[i + 1] == 'r')
-            {
-                pushRaw(buf);
-                buf.clear();
-                ++i;
-            }
-            else buf += desc[i];
-        }
-        pushRaw(buf);
-    }
-    if (!attr.empty())
-    {
-        std::string buf;
-        for (size_t i = 0; i < attr.size(); ++i)
-        {
-            if (attr[i] == '\n' || (attr[i] == '#' && i + 1 < attr.size() && attr[i + 1] == 'r'))
-            {
-                pushRaw(buf);
-                buf.clear();
-                if (attr[i] == '#') ++i;
-            }
-            else buf += attr[i];
-        }
-        pushRaw(buf);
-    }
-
-    // ---- 尺寸：高 = 名称行 + 正文各行 + 10，最小 160（lua if h<160 then h=160）----
-    int boxH = kPadY + 24 + (int)lines.size() * kLineH + kPadY;
-    if (boxH < 160) boxH = 160;
-
-    // lua 提示控件:置中心(-x,-y)；网格传给它的坐标是 (格x+50, 格y+50)
     int sw = screenW_, sh = screenH_;
     if (renderer) SDL_GetRendererOutputSize(renderer, &sw, &sh);   // 窗口刚被拖大时用实时尺寸
-    int bx = mx + 50;
-    int by = my + 50;
-    if (bx + kBoxW > sw) bx = sw - kBoxW;
-    if (by + boxH > sh) by = sh - boxH;
-    if (bx < 0) bx = 0;
-    if (by < 0) by = 0;
 
-    // ---- 底框：透明框_2.tcp 九宫格 p=5（lua 取拉伸精灵_宽高）----
-    const WasFrame* f = tipWas_.GetFrame(0);
-    if (f && f->tex && f->width > 10 && f->height > 10)
-    {
-        const int p = 5;
-        const int sw = f->width, sh = f->height;
-        SDL_Rect parts[9] = {
-            { 0, 0, p, p }, { p, 0, sw - 2 * p, p }, { sw - p, 0, p, p },
-            { 0, p, p, sh - 2 * p }, { p, p, sw - 2 * p, sh - 2 * p }, { sw - p, p, p, sh - 2 * p },
-            { 0, sh - p, p, p }, { p, sh - p, sw - 2 * p, p }, { sw - p, sh - p, p, p },
-        };
-        SDL_Rect dst[9] = {
-            { bx, by, p, p }, { bx + p, by, kBoxW - 2 * p, p }, { bx + kBoxW - p, by, p, p },
-            { bx, by + p, p, boxH - 2 * p }, { bx + p, by + p, kBoxW - 2 * p, boxH - 2 * p },
-            { bx + kBoxW - p, by + p, p, boxH - 2 * p },
-            { bx, by + boxH - p, p, p }, { bx + p, by + boxH - p, kBoxW - 2 * p, p },
-            { bx + kBoxW - p, by + boxH - p, p, p },
-        };
-        for (int i = 0; i < 9; ++i)
-            if (parts[i].w > 0 && parts[i].h > 0 && dst[i].w > 0 && dst[i].h > 0)
-                UiDraw::Blit(renderer, f->tex, &parts[i], &dst[i]);
-    }
-    else
-        UiDraw::Fill(renderer, bx, by, kBoxW, boxH, 0, 0, 0, 190);
-
-    // ---- 图标 120x120 @ (5,5)（lua 提示控件.图标 = t.图标120）----
-    if (SDL_Texture* icon = IconTexture(iconItemId))
-    {
-        SDL_Rect dst = { bx + 5, by + 5, kIconSize, kIconSize };
-        UiDraw::Blit(renderer, icon, nullptr, &dst);
-    }
-
-    // ---- 印章：左上角压在图标上（lua 提示控件:显示 先图标后印章，(x+5,y+5)）----
-    ItemTip::DrawCategoryStamp(renderer, bx + 5, by + 5, category);
-
-    // ---- 名称：19 粗体 (255,255,115)，lua #Y#F名称19 ----
-    TextRender::Get().Draw(name, bx + kTextX, by + kPadY, TextStyle{
-        kNameSize, true, SDL_Color{ 255, 255, 115, 255 }, TextAlign::Left, true, 255 });
-
-    // ---- 描述 / 装备属性行 ----
-    int y = by + kPadY + 24;
-    int x0 = bx + kTextX;
-    for (auto& line : lines)
-    {
-        int x = x0;
-        for (auto& seg : line)
-        {
-            if (!seg.text.empty())
-            {
-                TextRender::Get().Draw(seg.text, x, y, TextStyle{
-                    kSize, false, seg.color, TextAlign::Left, true, 255 });
-                x += TextRender::Get().Width(seg.text, kSize, false);
-            }
-        }
-        y += kLineH;
-    }
+    // lua 提示控件:置中心(-x,-y)；网格传给它的坐标是 (格x+50, 格y+50)
+    ItemTip::Draw(renderer, tipWas_, name, desc, attr, iconItemId,
+                  mx + 50, my + 50, sw, sh,
+                  [this](int id) { return IconTexture(id); },
+                  category);
 }
 void BagWindow::OnMove()
 {

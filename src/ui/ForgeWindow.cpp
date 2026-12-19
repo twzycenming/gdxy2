@@ -592,8 +592,8 @@ bool ForgeWindow::IsInWindow(int mx, int my) const
 
 bool ForgeWindow::IsDragArea(int mx, int my) const
 {
-    (void)mx;
-    return my >= windowY && my < windowY + 30;
+    // 全窗空白可拖（lua 窗口口径）；格子/按钮/输入框会认领按下
+    return IsInWindow(mx, my);
 }
 
 void ForgeWindow::BagCellRect(int cell, int* x, int* y, int* w, int* h) const
@@ -710,6 +710,7 @@ bool ForgeWindow::HandleEvent(const SDL_Event& e)
             const int sub = SubmitSlotAt(e.button.x, e.button.y);
             if (sub >= 0 && !submitNid_[sub].empty()) { return true; }
         }
+        if (e.type == SDL_MOUSEBUTTONDOWN) KeepPendingDrag();   // 空白处：按下就能拖窗
         return IsInWindow(e.button.x, e.button.y);
     }
 

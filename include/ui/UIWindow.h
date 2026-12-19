@@ -30,6 +30,15 @@ public:
     bool IsActive() const;
     bool IsDragging() const { return isDragging; }   // 正被鼠标拖着（UIManager 要优先把事件派给它）
 
+    // ---- 2026-12 全窗拖动（对齐 lua 窗口口径）----
+    //   lua 里窗口的拖动不是"只有标题条"，而是：子控件（按钮/格子/输入框/列表行/滑块）
+    //   先把鼠标消息吃掉，剩下没人认领的空白处落到窗口自己身上 → 左键按住就挪窗。
+    //   这里照这个口径实现：按下先在窗内"待命"，UIManager 派发完如果这一下被某个控件
+    //   认领了（返回 true），就调 CancelPendingDrag() 把待命撤掉；没人认领就是空白。
+    //   窗口把"空白处点击吃掉只为挡住地图"那种分支，调 KeepPendingDrag() 保住待命。
+    void CancelPendingDrag();   // UIManager：这次按下已被窗口里的控件认领 → 不是拖窗
+    void KeepPendingDrag();     // 窗口：这块空白只是"别落到地图"，仍然可以拖窗
+
     // 鼠标是否落在本窗（给窗口层做"优先于左下角信息面板"的判定用；IsInWindow 是 protected）
     bool ContainsPoint(int mx, int my) const { return IsInWindow(mx, my); }
 
@@ -56,6 +65,11 @@ protected:
     int windowY;
 
     bool isDragging;
+
+    // 左键已在窗内按下、但还没超过拖动阈值（仍算"点一下"）。
+    //   dragKeep_ = 窗口自己说了"这一下吃掉只是别落到地图"，UIManager 别把待命撤掉。
+    bool dragReady_ = false;
+    bool dragKeep_  = false;
 
     int dragStartX;
     int dragStartY;

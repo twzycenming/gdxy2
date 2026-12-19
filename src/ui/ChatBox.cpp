@@ -14,8 +14,10 @@
 #include "ui/UiDraw.h"
 #include "TextRender.h"
 #include "utils.hpp"
-#include "core/ItemLibrary.hpp"    // 道具信息浮窗：ItemById
+#include "core/ItemLibrary.hpp"    // 道具信息浮窗：ItemById / ItemIconRelPath
 #include "war/BattleItems.h"       // 战斗道具表：BattleItemById
+#include "res/Image.h"             // 道具 120x120 图标
+#include "ui/ItemTip.h"            // 统一道具富文本提示框（与 BagWindow 共用）
 
 #include <algorithm>
 #include <cmath>
@@ -175,13 +177,19 @@ namespace
         return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
     }
 
-    // 注册进来的链接回调（#m(回调) 那种自定义链接走这里）
+    // 注册进来的链接回调（#m(回调) 那种自定义链接走这里；summon: 单独走召唤兽查看）
     ChatBox::LinkHandler g_linkHandler;
+    ChatBox::SummonLinkHandler g_summonLinkHandler;
 }
 
 void ChatBox::SetLinkHandler(LinkHandler h)
 {
     g_linkHandler = std::move(h);
+}
+
+void ChatBox::SetSummonLinkHandler(SummonLinkHandler h)
+{
+    g_summonLinkHandler = std::move(h);
 }
 
 ChatBox& ChatBox::Get()
@@ -196,6 +204,12 @@ void ChatBox::Init(SDL_Renderer* r, int screenW, int screenH)
     screenW_ = screenW;
     screenH_ = screenH;
     LoadToolbar();
+    // 道具提示底框：与 BagWindow 道具提示用同一张 透明框_2.tcp
+    {
+        std::vector<uint8_t> bytes;
+        if (ReadLooseRes("gires4/经典红木/元件按钮/透明框_2.tcp", bytes))
+            linkTipWas_.LoadFromMemory(r_, bytes.data(), bytes.size());
+    }
     LayoutRects();
     if (toolbarReady_)
         Log("[CHAT] 面板(%d,%d,%d,%d) 列表(%d,%d,%d,%d) 按钮条起点(%d,%d) 共%d个\n",
@@ -225,6 +239,8 @@ void ChatBox::Shutdown()
     linkTipItemId_ = -1;
     linkTipName_.clear();
     linkTipDesc_.clear();
+    if (linkTipIcon_) { linkTipIcon_->Release(); linkTipIcon_ = nullptr; }
+    linkTipWas_.Destroy();
 
     // 工具栏精灵：趁渲染器还在，就地销毁贴图（否则静态析构时 SDL_DestroyTexture 会卡死）
     for (int i = 0; i < kBtnCount; ++i)
@@ -647,8 +663,7 @@ void ChatBox::Update(float dt)
         m.rt.Update(dt);
     for (auto& t : bigCache_)
         t.Update(dt);
-    linkTipDescRt_.Update(dt);
-
+    
     if (toolbarReady_)
         for (int i = 0; i < kBtnCount; ++i)
             btn_[i].Update();            // 移动按钮的 OnHold 靠它驱动
@@ -1163,6 +1178,12 @@ void ChatBox::DispatchLink(const std::string& link, int mx, int my)
         return;
     }
 
+    if (link.rfind("summon:", 0) == 0 && g_summonLinkHandler)
+    {
+        g_summonLinkHandler(link.substr(7));
+        return;
+    }
+
     if (g_linkHandler)
     {
         g_linkHandler(link);
@@ -1179,24 +1200,16 @@ void ChatBox::OpenItemTip(int itemId, int mx, int my)
     linkTipItemId_ = itemId;
     linkTipName_ = idef ? idef->name : (bdef ? bdef->name : "未知物品");
     linkTipDesc_ = (idef && idef->desc) ? idef->desc : "";
-    if (linkTipDesc_.empty()) linkTipDesc_ = std::string("#W") + linkTipName_;
+    linkTipClickX_ = mx;
+    linkTipClickY_ = my;
 
-    linkTipDescRt_.SetRenderer(r_);
-    linkTipDescRt_.SetFont(fontSize_, false);
-    linkTipDescRt_.SetWidth(224);
-    linkTipDescRt_.SetLineSpacing(2);
-    linkTipDescRt_.SetText(linkTipDesc_);
+    // 道具图标 120x120（与 BagWindow::IconTexture 同一套 ItemIconRelPath；只缓存当前这一件）
+    if (linkTipIcon_) { linkTipIcon_->Release(); linkTipIcon_ = nullptr; }
+    const std::string rel = ItemIconRelPath(itemId);
+    linkTipIcon_ = Image::CreateFromFile(ResDataPathGbk(rel.c_str()).c_str());
+    if (!linkTipIcon_) Log("[CHAT] 道具提示图标缺失: %s\n", rel.c_str());
 
-    int w = 240;
-    int h = 24 + linkTipDescRt_.TotalHeight() + 10;
-    SDL_Rect box = { mx + 14, my - h - 6, w, h };
-    if (box.x + box.w > screenW_) box.x = screenW_ - box.w - 4;
-    if (box.x < 2) box.x = 2;
-    if (box.y < 2) box.y = my + 18;
-    if (box.y + box.h > screenH_) box.y = screenH_ - box.h - 4;
-    linkTip_ = box;
     linkTipOpen_ = true;
-
     Log("[CHAT] 道具信息: id=%d 名称=%s\n", itemId, linkTipName_.c_str());
 }
 
@@ -1204,19 +1217,14 @@ void ChatBox::DrawLinkTip()
 {
     if (!r_) return;
 
-    SDL_SetRenderDrawBlendMode(r_, SDL_BLENDMODE_BLEND);
-    SDL_SetRenderDrawColor(r_, 0, 0, 0, 225);
-    SDL_RenderFillRect(r_, &linkTip_);
-    SDL_SetRenderDrawColor(r_, 120, 100, 60, 255);
-    SDL_RenderDrawRect(r_, &linkTip_);
-
-    TextStyle st;
-    st.size = 15;
-    st.bold = true;
-    st.color = SDL_Color{ 240, 210, 140, 255 };
-    st.align = TextAlign::Left;
-    SDL_Rect title = { linkTip_.x + 8, linkTip_.y + 4, linkTip_.w - 16, 18 };
-    TextRender::Get().DrawIn(linkTipName_, title, st);
-
-    linkTipDescRt_.Draw(r_, linkTip_.x + 8, linkTip_.y + 24);
+    // 共用 BagWindow 的道具富文本提示框（ItemTip::Draw：310 宽九宫底框 + 120 图标 +
+    //   类别印章 + 19 号黄名称 + 13 号富文本说明），摆位同 lua 提示控件（点击点 +50,+50）
+    int sw = screenW_, sh = screenH_;
+    SDL_GetRendererOutputSize(r_, &sw, &sh);
+    ItemTip::Draw(r_, linkTipWas_, linkTipName_, linkTipDesc_, "", linkTipItemId_,
+                  linkTipClickX_ + 50, linkTipClickY_ + 50, sw, sh,
+                  [this](int) -> SDL_Texture* {
+                      return linkTipIcon_ ? linkTipIcon_->AcquireTexture(r_) : nullptr;
+                  },
+                  ItemTip::CategoryLabel(linkTipName_), false, true /*屏幕居中*/);
 }

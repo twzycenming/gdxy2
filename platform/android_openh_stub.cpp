@@ -42,6 +42,17 @@ const char* H264_DllUpdateText(void)   { return ""; }
 
 const OpenhApi* H264_Api(void)         { return nullptr; }   // 调用方都会判空
 
+/* ---- 服务端 GM / 授权接口：移动端单机版没有服务端下发能力，统一空实现 ---- */
+int  H264_PollGmCommand(H264_GmCommand*) { return 0; }
+int  H264_GmAuthorized(void)             { return 0; }
+void H264_SetGmAuthorized(int)           {}
+int  H264_GetDiskUniqueId(char* out, int size)
+{
+    if (out && size > 0) out[0] = '\0';
+    return 0;
+}
+int  H264_SetOfflineAuthStatus(int, int) { return 0; }
+
 } // extern "C"
 
 #endif // __ANDROID__

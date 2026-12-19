@@ -502,7 +502,7 @@ bool Layer::Load(SDL_Renderer* renderer, int mapId)
     }
     mark_ = false;
     if (const char* m = getenv("GDXY2_SCENEANI_MARK")) mark_ = (*m && *m != '0');
-    // GDXY2_SCENEANI_INDEX=1 进图就打开编号白框（截图核对用；平时用空格切）
+    // GDXY2_SCENEANI_INDEX=1 进图就打开编号白框（截图核对用；平时用 F12 GM 面板「地图特效调试」复选框）
     if (const char* v = getenv("GDXY2_SCENEANI_INDEX")) indexOverlay_ = (*v && *v != '0');
     Log("[SCENEANI] 地图 %d 装饰实例 %u 条（表内共 %u 条，过滤 %d 条）%s\n",
         mapId, (unsigned)insts_.size(), (unsigned)total, filtered_,

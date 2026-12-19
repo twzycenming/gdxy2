@@ -737,9 +737,8 @@ bool WorkshopWindow::IsInWindow(int mx, int my) const
 
 bool WorkshopWindow::IsDragArea(int mx, int my) const
 {
-    if (mx >= windowX + kW - 30 && my <= windowY + 28) return false;
-    return mx >= windowX && mx < windowX + kW &&
-           my >= windowY && my < windowY + 28;
+    // 全窗空白可拖（lua 窗口口径）；材料格/成品格/按钮/输入框会认领按下
+    return IsInWindow(mx, my);
 }
 
 void WorkshopWindow::SubmitRect(int slot, int* x, int* y, int* w, int* h) const
@@ -901,6 +900,7 @@ bool WorkshopWindow::HandleEvent(const SDL_Event& e)
         return true;
     }
 
+    KeepPendingDrag();   // 空白处：这一下照样能拖窗
     return true;
 }
 SDL_Texture* WorkshopWindow::FrameTex(Was& w)

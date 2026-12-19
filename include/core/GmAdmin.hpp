@@ -46,6 +46,8 @@ namespace GmAdmin
 
     bool FillVitals(RoleInfo& role, std::string* err);          // 气血/魔法回满并落库
     bool SetXianYu(RoleInfo& role, long long value, std::string* err);
+    // 在当前仙玉基础上增加 delta（服务端 GM 指令/F12 共用落库通道）；delta 必须 > 0
+    bool AddXianYu(RoleInfo& role, long long delta, std::string* err);
     int  LevelTo(RoleInfo& role, int target, std::string* err); // 返回实际升了几级
     int  ResetActivities(RoleInfo& role, std::string* err);     // 清「活动次数_*」，返回清了几项
 

@@ -198,6 +198,7 @@ bool SetMonsterInfo(long long roleId, const std::string& name, const MonsterInfo
     data.Set(U("怪名"),  LuaValue::Str(info.name));
     data.Set(U("X"),     LuaValue::Num(info.gx));
     data.Set(U("Y"),     LuaValue::Num(info.gy));
+    if (info.shape > 0) data.Set(U("外形"), LuaValue::Num(info.shape));
     // lua 打海盗.lua: self.时间 = os.time() + ttl —— 任务取详情 用它算「剩余%d分钟」
     if (info.expireAt > 0) data.Set(U("时间"), LuaValue::Num((double)info.expireAt));
     return WriteData(roleId, name, data);
@@ -227,6 +228,8 @@ bool GetMonsterInfo(long long roleId, const std::string& name, MonsterInfo* out)
     out->name  = vName->str;
     out->gx    = (vX && vX->type == LuaValue::Type::Number) ? (int)vX->num : 0;
     out->gy    = (vY && vY->type == LuaValue::Type::Number) ? (int)vY->num : 0;
+    const LuaValue* vShape = get("外形");
+    out->shape = (vShape && vShape->type == LuaValue::Type::Number) ? (int)vShape->num : 0;
     const LuaValue* vTime = get("时间");
     out->expireAt = (vTime && vTime->type == LuaValue::Type::Number) ? (long long)vTime->num : 0;
     out->valid = !out->name.empty();

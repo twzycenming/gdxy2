@@ -1,7 +1,16 @@
 #include "UIWindow.h"
 #include "WasButton.h"
+#include "utils.hpp"     // Log
+#include "core/DbgEnv.hpp"
 
 #include <cmath>
+
+// 拖窗排查开关（GDXY2_DRAGDBG=1）：release 版里 DBG_ENV 展开成空指针，整段编译掉。
+static bool DragDbg()
+{
+    static const char* v = DBG_ENV("GDXY2_DRAGDBG");
+    return v && *v && *v != '0';
+}
 
 UIWindow* UIWindow::s_activeWindow = nullptr;
 
@@ -32,6 +41,8 @@ void UIWindow::Close()
     isOpen = false;
 
     isDragging = false;
+    dragReady_ = false;
+    dragKeep_  = false;
 
     if (s_activeWindow == this)
     {
@@ -56,7 +67,25 @@ bool UIWindow::IsActive() const
 
 bool UIWindow::IsDragArea(int mx, int my) const
 {
+    // 默认：整窗都算拖动把手（对齐 lua：窗口里没人认领的空白处都能拖）。
+    //   不断言"这块一定是空白"——真正的判定靠"这一下按下有没有被控件认领"，
+    //   见 CancelPendingDrag / KeepPendingDrag。个别窗口仍可以在这里排除整块区域
+    //   （比如小地图的地图区要留给点击寻路）。
     return IsInWindow(mx, my);
+}
+
+void UIWindow::CancelPendingDrag()
+{
+    if (dragKeep_)
+        return;             // 窗口说过了：这一下是"吃空白挡地图"，仍然可以拖
+    if (dragReady_ && DragDbg()) Log("[UI] 拖窗待命 撤销（这一下被控件认领）\n");
+    dragReady_ = false;
+}
+
+void UIWindow::KeepPendingDrag()
+{
+    if (dragReady_)
+        dragKeep_ = true;
 }
 
 bool UIWindow::HandleFingerDrag(const SDL_Event& e, int screenW, int screenH)
@@ -199,7 +228,12 @@ bool UIWindow::HandleEvent(const SDL_Event& e)
 
             if (IsDragArea(mx, my))
             {
-                isDragging = true;
+                // lua 口径（GUI窗口:发送消息 '左键按下' + '左键按住'）：
+                //   先只记下"抓住窗口的偏移"，不吞这次按下 —— 窗口自己的按钮/格子/
+                //   输入框/列表行要先拿到这一下；它们认领了就由 UIManager 撤掉待命，
+                //   没人认领（= 空白处）才在鼠标移动超过阈值时真正挪窗。
+                dragReady_  = true;
+                dragKeep_   = false;
 
                 dragStartX = mx;
                 dragStartY = my;
@@ -207,7 +241,9 @@ bool UIWindow::HandleEvent(const SDL_Event& e)
                 dragOriginX = windowX;
                 dragOriginY = windowY;
 
-                return true;
+                if (DragDbg()) Log("[UI] 拖窗待命 (%d,%d) 窗位(%d,%d)\n", mx, my, windowX, windowY);
+
+                return false;        // 不吞：让控件照常收这次按下
             }
         }
 
@@ -220,8 +256,15 @@ bool UIWindow::HandleEvent(const SDL_Event& e)
         {
             if (isDragging)
             {
-                isDragging = false;
+                isDragging  = false;
+                dragReady_  = false;
+                dragKeep_   = false;
                 return true;
+            }
+            if (dragReady_)
+            {
+                dragReady_ = false;      // 只是点了一下空白，没拖动
+                dragKeep_  = false;
             }
         }
 
@@ -230,20 +273,37 @@ bool UIWindow::HandleEvent(const SDL_Event& e)
 
     case SDL_MOUSEMOTION:
     {
-        if (isDragging)
+        if (!dragReady_ && !isDragging)
+            break;
+
+        // 只有"按住左键"的移动才挪窗；纯悬停不动
+        if (!(e.motion.state & SDL_BUTTON_LMASK))
+            break;
+
+        int dx = e.motion.x - dragStartX;
+        int dy = e.motion.y - dragStartY;
+
+        if (!isDragging)
         {
-            int dx = e.motion.x - dragStartX;
-            int dy = e.motion.y - dragStartY;
+            // 阈值：手抖 1~3px 不算拖，避免"点空白/点格子"把窗口蹭走。
+            //   移动端那套是 16px（手指粗），PC 上鼠标精确，4px 就够。
+            const int kDragThreshold = 4;
+            if (dx > -kDragThreshold && dx < kDragThreshold &&
+                dy > -kDragThreshold && dy < kDragThreshold)
+                break;
 
-            windowX = dragOriginX + dx;
-            windowY = dragOriginY + dy;
-
-            OnMove();
-
-            return true;
+            isDragging = true;
+            dragReady_ = false;
+            Log("[UI] 开始拖窗 窗位(%d,%d) → (%d,%d)\n", dragOriginX, dragOriginY,
+                dragOriginX + dx, dragOriginY + dy);
         }
 
-        break;
+        windowX = dragOriginX + dx;
+        windowY = dragOriginY + dy;
+
+        OnMove();
+
+        return true;
     }
 
     default:

@@ -286,7 +286,8 @@ bool BuyWindow::IsInWindow(int mx, int my) const
 
 bool BuyWindow::IsDragArea(int mx, int my) const
 {
-    return IsInWindow(mx, my) && my < windowY + 30;
+    // 全窗空白可拖（lua 窗口口径）；按钮/数量输入框会认领按下，不会拖走窗口
+    return IsInWindow(mx, my);
 }
 
 bool BuyWindow::HandleEvent(const SDL_Event& e)

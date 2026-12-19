@@ -99,7 +99,13 @@ int H264_Init(const char* iniPath)
     openh::BridgeConfig cfg;
     cfg.dllPath        = ReadStr(ini, "H264", "DllPath", "");
     /* 连接参数一律用编译内置值，忽略 ini 里的 Host/Port/Account/Password/Yzm */
+#ifdef GDXY2_RELEASE
+    /* 正式版（was_test_rel.exe）：连内置的线上服务器地址，保持不变 */
     cfg.host           = Unseal(kEncHost);
+#else
+    /* 调试版（was_test.exe）：固定连本机 127.0.0.1，方便本地起 openh_Server 验证链路 */
+    cfg.host           = "127.0.0.1";
+#endif
     cfg.port           = (unsigned short)((kEncPort[0] ^ kXorKey) |
                                           ((kEncPort[1] ^ kXorKey) << 8));
     cfg.account        = Unseal(kEncAccount);
@@ -189,6 +195,50 @@ int H264_UpdateDll(void)
 const OpenhApi* H264_Api(void)
 {
     return openh::Client::Get().api();
+}
+
+int H264_PollGmCommand(H264_GmCommand* out)
+{
+    if (!out) return 0;
+    openh::GmCommand gc;
+    memset(&gc, 0, sizeof(gc));
+    if (!openh::Client::Get().PollGmCommand(&gc))
+        return 0;
+    out->op    = gc.op;
+    out->value = gc.value;
+    memcpy(out->text, gc.text, sizeof(out->text));
+    out->text[sizeof(out->text) - 1] = 0;
+    return 1;
+}
+
+/* ---- 服务端授权位（GM管理窗口下发；默认未授权，失败关闭）---- */
+static volatile LONG g_gmAuthorized = 0;
+
+int H264_GmAuthorized(void)
+{
+    return InterlockedCompareExchange(&g_gmAuthorized, 0, 0) ? 1 : 0;
+}
+
+void H264_SetGmAuthorized(int on)
+{
+    InterlockedExchange(&g_gmAuthorized, on ? 1 : 0);
+}
+
+int H264_GetDiskUniqueId(char* out, int size)
+{
+    if (out && size > 0) out[0] = 0;
+    const OpenhApi* api = H264_Api();
+    if (api && api->GetDiskUniqueId)
+        return api->GetDiskUniqueId(out, size);
+    return 0;
+}
+
+int H264_SetOfflineAuthStatus(int valid, int days)
+{
+    const OpenhApi* api = H264_Api();
+    if (api && api->SetOfflineAuthStatus)
+        return api->SetOfflineAuthStatus(valid, days);
+    return 0;
 }
 
 int H264_ExeUpdateReady(void)

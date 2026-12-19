@@ -80,7 +80,8 @@ bool ChildTalentWindow::IsInWindow(int mx, int my) const
 
 bool ChildTalentWindow::IsDragArea(int mx, int my) const
 {
-    return IsInWindow(mx, my) && my < windowY + 24;
+    // 全窗空白可拖（lua 窗口口径）
+    return IsInWindow(mx, my);
 }
 
 void ChildTalentWindow::Render()

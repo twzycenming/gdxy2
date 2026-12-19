@@ -285,8 +285,8 @@ bool SummonRefineWindow::IsInWindow(int mx, int my) const
 
 bool SummonRefineWindow::IsDragArea(int mx, int my) const
 {
-    // 只让顶部标题区拖窗；列表/道具网格/按钮区交给窗口自己的点击逻辑
-    return IsInWindow(mx, my) && my < windowY + 38;
+    // 全窗空白可拖（lua 窗口口径）；列表/道具格/按钮会认领按下
+    return IsInWindow(mx, my);
 }
 
 void SummonRefineWindow::OnMove()

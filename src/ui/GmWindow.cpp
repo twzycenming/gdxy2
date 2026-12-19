@@ -32,6 +32,10 @@ GmWindow::GmWindow() = default;
 
 GmWindow::~GmWindow()
 {
+    animBorderCheck_.reset();
+    mapFxCheck_.reset();
+    maskBorderCheck_.reset();
+    obstacleCheck_.reset();
     mapGotoBtn_.reset();
     reincBtn_.reset();
     qs3Btn_.reset();
@@ -155,13 +159,55 @@ bool GmWindow::Init(SDL_Renderer* r, RoleInfo* role, int screenW, int screenH)
         qtyBox_->SetMaxLength(6);
         qtyBox_->SetText("1");
         qtyBox_->SetFocused(false);
+
+        // ── 调试显示复选框（障碍 / 遮罩 / 地图特效调试 / 动画边框）──
+        //   素材同系统设置窗多选框 ui/duoxuank.tcp（19x19 白框 + √，命中盒 30x28）。
+        //   勾选状态直接由 main 渲染循环读取，所以关掉面板后地图上的调试效果仍保持。
+        {
+            auto makeCheck = [&](std::unique_ptr<MultiSelectButton>& slot, const char* envName) -> MultiSelectButton*
+            {
+                slot.reset(new MultiSelectButton());
+                if (!slot->Init(r, MultiSelectButton::Style::Checkbox, "ui/duoxuank.tcp"))
+                {
+                    slot.reset();
+                    return nullptr;
+                }
+                // 兼容旧的环境变量自检入口：启动即勾上
+                if (envName)
+                {
+                    if (const char* v = getenv(envName))
+                        slot->SetSelected(*v && *v != '0', false);
+                }
+                return slot.get();
+            };
+
+            if (MultiSelectButton* c = makeCheck(obstacleCheck_, "GDXY2_CELLS"))
+                c->OnToggle = [](bool on) { Log("[GM] 障碍显示 = %s\n", on ? "ON" : "OFF"); };
+            if (MultiSelectButton* c = makeCheck(maskBorderCheck_, nullptr))
+            {
+                // 兼容旧环境变量：GDXY2_MASKBORDER / GDXY2_NPCBOX 都会打开原遮罩边框调试接口 g_showMaskDebug
+                auto envOn = [](const char* n) { const char* v = getenv(n); return v && *v && *v != '0'; };
+                c->SetSelected(envOn("GDXY2_MASKBORDER") || envOn("GDXY2_NPCBOX"), false);
+                c->OnToggle = [](bool on) { Log("[GM] 遮罩边框 = %s\n", on ? "ON" : "OFF"); };
+            }
+            if (MultiSelectButton* c = makeCheck(mapFxCheck_, "GDXY2_SCENEANI_INDEX"))
+                c->OnToggle = [](bool on) { Log("[GM] 地图特效调试 = %s\n", on ? "ON" : "OFF"); };
+            if (MultiSelectButton* c = makeCheck(animBorderCheck_, nullptr))
+                c->OnToggle = [](bool on) { Log("[GM] 动画边框 = %s\n", on ? "ON" : "OFF"); };
+        }
     }
 
     windowX = (screenW > 0) ? (screenW - kPanelW) / 2 : 0;
     windowY = (screenH > 0) ? (screenH - kPanelH) / 2 : 0;
+    inited_ = true;
     Layout();
     return true;
 }
+
+bool GmWindow::ShowObstacles() const  { return obstacleCheck_ && obstacleCheck_->Selected(); }
+bool GmWindow::ShowMaskBorder() const { return maskBorderCheck_ && maskBorderCheck_->Selected(); }
+bool GmWindow::MapFxDebug() const     { return mapFxCheck_ && mapFxCheck_->Selected(); }
+bool GmWindow::ShowAnimBorder() const { return animBorderCheck_ && animBorderCheck_->Selected(); }
 
 void GmWindow::Layout()
 {
@@ -190,6 +236,12 @@ void GmWindow::Layout()
     // 地图跳转：整行排开 —— 新下拉 / 旧下拉 / 输入框 / 共用「跳转」
     if (mapGotoBtn_)     mapGotoBtn_->SetBounds(windowX + 322, windowY + 408, 90, 26);
     LayoutMapCombo();
+
+    // 调试显示复选框：面板最底部一行（标签在 Render 里自绘在框右侧）
+    if (obstacleCheck_)   obstacleCheck_->SetBounds(windowX + 18,  windowY + 446, 30, 28);
+    if (maskBorderCheck_) maskBorderCheck_->SetBounds(windowX + 112, windowY + 446, 30, 28);
+    if (mapFxCheck_)      mapFxCheck_->SetBounds(windowX + 206, windowY + 446, 30, 28);
+    if (animBorderCheck_) animBorderCheck_->SetBounds(windowX + 364, windowY + 446, 30, 28);
 }
 
 // 单行布局：新下拉(95) 旧下拉(95) 输入框(90) 跳转(90)，都在 y+408 这一行
@@ -766,6 +818,29 @@ void GmWindow::Render()
     if (divineBtn_)      divineBtn_->Render();
     if (mapGotoBtn_)     mapGotoBtn_->Render();
 
+    // 调试显示：4 个复选框 + 右侧自绘标签（对齐系统设置窗的多选框文案样式）
+    {
+        struct DebugCheckItem { MultiSelectButton* btn; const char* label; };
+        const DebugCheckItem items[] = {
+            { obstacleCheck_.get(),   "障碍" },
+            { maskBorderCheck_.get(), "遮罩" },
+            { mapFxCheck_.get(),      "地图特效调试" },
+            { animBorderCheck_.get(), "动画边框" },
+        };
+        TextStyle lab;
+        lab.size = 14;
+        lab.bold = false;
+        lab.color = SDL_Color{ 240, 230, 190, 255 };
+        lab.shadow = true;
+        for (const auto& it : items)
+        {
+            if (!it.btn) continue;
+            it.btn->Render();
+            const SDL_Rect& rc = it.btn->GetRect();
+            TextRender::Get().Draw(it.label, rc.x + 24, rc.y + 5, lab);
+        }
+    }
+
     // 地图跳转区：一行 = 新下拉 / 旧下拉 / 输入框 / 「跳转」（无任何提示文字）
     // 下拉列表要盖住其它控件，所以整块放最后画
     if (mapIdBox_)
@@ -932,6 +1007,10 @@ bool GmWindow::HandleEvent(const SDL_Event& e)
     if (summonReincBtn_) consumed |= summonReincBtn_->HandleEventAt(e, mx, my);
     if (divineBtn_)      consumed |= divineBtn_->HandleEventAt(e, mx, my);
     if (mapGotoBtn_)     consumed |= mapGotoBtn_->HandleEventAt(e, mx, my);
+    if (obstacleCheck_)   consumed |= obstacleCheck_->HandleEventAt(e, mx, my);
+    if (maskBorderCheck_) consumed |= maskBorderCheck_->HandleEventAt(e, mx, my);
+    if (mapFxCheck_)      consumed |= mapFxCheck_->HandleEventAt(e, mx, my);
+    if (animBorderCheck_) consumed |= animBorderCheck_->HandleEventAt(e, mx, my);
 
     // ★ 面板内的点击一律吃掉：不能让事件落到地图层（会触发「取消跟随 + 寻路」）
     //   基类 UIWindow::HandleEvent 只在标题栏拖动/右键关窗时返回 true，
@@ -940,6 +1019,7 @@ bool GmWindow::HandleEvent(const SDL_Event& e)
         (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP || e.type == SDL_MOUSEMOTION) &&
         mx >= 0 && my >= 0 && IsInWindow(mx, my))
     {
+        if (e.type == SDL_MOUSEBUTTONDOWN) KeepPendingDrag();   // 空白处：按下就能拖窗
         consumed = true;
     }
     // 列表开着时点到面板外面：两个下拉都收起来，并把这一下放给地图（不拦）
@@ -959,7 +1039,8 @@ bool GmWindow::IsInWindow(int mx, int my) const
 
 bool GmWindow::IsDragArea(int mx, int my) const
 {
-    return IsInWindow(mx, my) && my >= windowY && my < windowY + 32;
+    // 全窗空白可拖（lua 窗口口径）；按钮/下拉/输入框会认领按下
+    return IsInWindow(mx, my);
 }
 
 void GmWindow::OnMove()

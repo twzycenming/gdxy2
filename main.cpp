@@ -81,6 +81,7 @@ static void IosBootProgress(struct SDL_Renderer* renderer, int pct, const char* 
 #include "UIManager.h"
 #include "AttrWindow.h"
 #include "core/ArchiveGuard.h"   // 存档完整性守卫（整库摘要 + 旁签）
+#include "core/OfflineAuth.hpp"  // 离线授权（按硬盘唯一标识 + 使用天数，断网也能用商城/F12）
 #include "core/PlayerGive.h"     // 单机多开：玩家之间给予（共享存档库 + 收件箱通知）
 #include "core/PlayerTrade.h"    // 单机多开：玩家之间交易（会话文件 + 共享库事务结算）
 #include "core/IniConfig.h"      // 运行配置 gdxy2.ini（[Launcher] Enable）
@@ -148,6 +149,7 @@ static void IosBootProgress(struct SDL_Renderer* renderer, int pct, const char* 
 #include "res/WdfManager.hpp"     // WDF 资源兜底（升级特效 addon/level_up.tca）
 #include "war/BattleSfx.h"        // addon 音效（lua __res:动画音效 → sound/addon/<名字>.wav）
 #include "core/DebugHooks.hpp"   // 调试钩子双开关（编译期 GDXY2_ENABLE_DEBUG_HOOKS + 运行期 GDXY2_DEBUG_HOOKS=1）
+#include "core/DbgEnv.hpp"       // GM/验收类环境变量开关（发行版 -DGDXY2_RELEASE 里全部编译掉，字符串也不进 exe）
 #include "core/GmAdmin.hpp"      // GM 加物品（F12 与 GDXY2_GMADD 验收共用）
 #include "core/GangQuest.hpp"    // 日常_帮派任务（接取/交付/奖励池 1001/1002）
 #include "core/PetEgg.hpp"      // 元气蛋（lua item\道具\元气蛋.lua + 宠物蛋奖励库）
@@ -172,6 +174,7 @@ static void IosBootProgress(struct SDL_Renderer* renderer, int pct, const char* 
 #include "core/TaskDaily.hpp"    // 六个日常打怪活动的轮次计数与奖励公式
 #include "core/Digong.hpp"
 #include "core/Datu.hpp"
+#include "core/IslandFind.hpp"
 #include "core/FieldEvent.hpp"
 #include "core/Shimen.hpp"
 #include "core/Disha.hpp"
@@ -241,11 +244,11 @@ static void IosBootProgress(struct SDL_Renderer* renderer, int pct, const char* 
 #include "war/SummonData.h"
 #include "war/Inventory.h"      // 最小背包（战斗道具扣数量）   // 召唤兽模板（服务端 数据库/召唤库.lua）
 bool g_showMaskDebug = false;   // 环境变量 GDXY2_MASKBORDER=1：显示遮罩边框/底边线，并把遮罩画浓（调试用）
-// 地图遮罩（树冠/石头/房子的黑色剪影）总开关：默认打开，空格键切换（对齐 lua 一直画遮罩）
+// 地图遮罩（树冠/石头/房子的黑色剪影）总开关：默认打开，Ctrl+空格切换（对齐 lua 一直画遮罩）
 bool g_showMaskOverlay = true;
-// 调试：给每个 NPC 动画画白色边框（= 真实绘制矩形，也就是点选该用的范围），
+// 调试：给每个 NPC 动画画边框（= 真实绘制矩形，也就是点选该用的范围），
 //   再把旧的「以脚底为中心 ±半宽半高」判定框画成黄色 —— 一眼能看出为什么点头顶点不到。
-//   只由环境变量 GDXY2_NPCBOX=1 打开，不再跟空格键联动（空格已改成遮罩开关）。
+//   只由环境变量 GDXY2_NPCBOX=1 打开；F12 GM 面板的「动画边框」复选框改走 Was::SetDebugBox（另一套彩色框）。
 bool g_showNpcBox = false;
 // 刚接下「任务怪」类任务 → 让下一个 60s 检查点立刻补刷一次（lua 是接任务时当场 生成怪物）
 bool g_taskMonRespawn = false;
@@ -923,6 +926,9 @@ static std::vector<std::pair<int, int>> CollectAninfoMaps()
     return out;
 }
 
+// 离线授权：本机唯一硬盘标识（main 里 H264_Init 成功后填充；RunGame 处理离线授权下发时也用它）
+static char g_offlineDiskId[128] = {0};
+
 static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId)
 {
     if (!window || !renderer) return;
@@ -937,7 +943,7 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
     if (!EnsureAudioInit())
         Log("[AUDIO] 初始化失败，音效/BGM 都会静音\n");
 
-    SDL_SetWindowTitle(window, "踏雪 v1.0.0");
+    SDL_SetWindowTitle(window, "大话西游2 踏雪 v1.0.2");
     // 窗口尺寸/位置的唯一入口（登录页不经过这里，所以登录页/创建角色/选角页永远 640x480）：
     // 进游戏这一刻按 gdxy2.ini [Display] Width/Height 定分辨率（系统窗点分辨率时写进去的），
     // 只认系统窗那三档 640x480 / 800x600 / 1024x600，其它值按最接近的一档处理，没配置就 800x600。
@@ -1165,6 +1171,23 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
             for (int i = 0; i < (int)boxes.size(); ++i) boxes[i]->SetFocused(i == focusBox);
         };
         ApplyFocus();
+        // Shift+左键插入聊天框的对象记录（道具 / 召唤兽等）：[名称] → 链接串（item:ID / summon:nid）。
+//   发送时按插入顺序换成可点击富文本链接 #[ [名称]$链接#]
+//   （对齐 lua 聊天栏.lua 输入框:输入对象 / 发送聊天文本）
+        std::vector<std::pair<std::string, std::string>> chatLinks;
+        auto InsertChatLink = [&](const std::string& name, const std::string& link) {
+            if (name.empty()) return;
+            const std::string token = "[" + name + "]";
+            chatLinks.emplace_back(token, link);
+            if (focusBox < 0 || focusBox >= (int)boxes.size()) focusBox = 0;
+            ApplyFocus();
+            box.AppendText(token);     // 已有文字不清空，直接追加在末尾（框宽不够时从头部裁）
+            Log("[CHAT] 对象插入输入框: %s link=%s（现有输入：%s）\n",
+                token.c_str(), link.c_str(), box.GetText().c_str());
+        };
+        auto InsertChatItem = [&](int itemId, const std::string& name) {
+            InsertChatLink(name, "item:" + std::to_string(itemId));
+        };
         //地图加载
         // 自检开关必须在 map->init 之前生效（否则存档里的图号已经先初始化了）：
         //   GDXY2_MAP=图号            强制起始地图
@@ -1231,9 +1254,10 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
             NoticeWindow::Get().Add(nt);
         ChatBox::Get().AddSystem("#b#R您已进入单机模式#b#n，本游戏仅供学习交流！"
                                  "#G游戏完全免费，没有在任何平台出售，谨防上当受骗！"
-                                 "#R注意，唯一下载渠道#W#[打开官网$https://xy2.163.com#]"
-                                 "#r如果你也喜欢 #Y#u踏雪#u#W 请支持正版大话西游2。");
-        ChatBox::Get().AddSystem("#Y帮忙看看#W#[金柳露$item:6111#]是不是垃圾#32。");
+                                 "#R注意，唯一下载渠道#W#[打开官网$https://www.baidu.com#]"
+                                 "#r这款 #Y#u踏雪#u#W 支持安卓和苹果手机。");
+        // 第二条欢迎语按需求用「当前」频道图标（#66）；第一条及其余系统消息保持 #71 系统图标不变
+        ChatBox::Get().AddIcon(ChatBox::kIconCurrent, "#Y帮忙看看 #G[#[金柳露$item:6111#]] #Y是不是垃圾#32。Alt+鼠标点击背包道具,可以拆分道具数量。");
         // 频道图标自检（设 GDXY2_CHATICON_DEMO=1 才跑）：逐条打一遍各频道图标，
         // 用来肉眼核对 #64..#116 与 lua 注释表是否一致
         if (getenv("GDXY2_CHATICON_DEMO"))
@@ -1327,7 +1351,7 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
         bool  encStopPending = false;          // 「英雄刚停下」的那一帧（AdvanceHero 置位）
         Rng   wildRng(0x11EEu);
         { encNeedSteps = (int)wildRng.Range(40, 60); }   // 开局第一趟路程
-        // bool slowWalkMode = false;   // 废弃：慢走/快走已合并
+        bool slowWalkMode = false;   // PC：左键点地图=慢走(walk.tcp)，右键点地图=快跑(run.tcp)
         bool xianshi = true;
         float camX = 0.0f, camY = 0.0f;
         bool isDragging = false;
@@ -4162,6 +4186,33 @@ std::function<void()> openDivineFn;
 
             if (const NpcMenuActionRecord* act = NpcMenuAction::Find(npcOpenScript, flag)) {
                 if (act->questName && *act->questName) {
+                    // ---- 海岛寻人（lua 渔村村长.lua 菜单1 → task\海岛寻人.lua）----
+                    //   这个任务是「找人对话即完成」，不是打怪任务：
+                    //   lua 生成怪物 → 随机地图/坐标/姓名/外形 写进任务数据，没有战斗模板规则，
+                    //   所以单独走模块，不走通用 TaskMonster 刷怪/战斗分支。
+                    if (std::string(act->questName) == IslandFind::kQuestName) {
+                        if (IslandFind::Active(roleId)) {
+                            Log("[ISLAND] 菜单 %s → 已有海岛寻人（lua 返回「你已经有任务了」）\n", flag.c_str());
+                            npcDialog.Open(name, npcDialog.AvatarId(), "你已经有任务了");
+                            return;
+                        }
+                        IslandFind::Spawn isp;
+                        std::string iErr;
+                        if (IslandFind::Prepare(roleId, &isp, &iErr)) {
+                            if (questWindow.IsOpen()) questWindow.LoadFromDb(roleId);
+                            const std::string iTalk = FillQuestTalk(act->questText, isp.loc, isp.name);
+                            npcDialog.Open(name, npcDialog.AvatarId(), iTalk);
+                            Log("[ISLAND] 菜单 %s → 接任务 海岛寻人 图%d 格(%d,%d) 位置=%s 怪名=%s 外形%d\n",
+                                flag.c_str(), isp.mapId, isp.gx, isp.gy, isp.loc.c_str(),
+                                isp.name.c_str(), isp.shape);
+                            Log("[ISLAND] 给完任务台词：%s\n", iTalk.c_str());
+                        } else {
+                            npcDialog.Open(name, npcDialog.AvatarId(),
+                                           "#R" + (iErr.empty() ? std::string("无法领取海岛寻人") : iErr));
+                            Log("[ISLAND] 菜单 %s → 领取失败：%s\n", flag.c_str(), iErr.c_str());
+                        }
+                        return;
+                    }
                     std::string qErr;
                     bool talked = false;   // 是否已经把对话框换成了 lua 的动态台词
                     const int prog = act->questProgress > 0 ? act->questProgress : 1;
@@ -5435,6 +5486,7 @@ std::function<void()> openDivineFn;
         RefreshXunfangNpc(npcCtx);
         RefreshDigongNpc(npcCtx);
         RefreshDatuNpc(npcCtx);
+        RefreshIslandNpc(npcCtx);
         RefreshFieldEventNpc(npcCtx);
         RefreshShimenNpc(npcCtx);
         RefreshDishaNpc(npcCtx);
@@ -5688,7 +5740,7 @@ std::function<void()> openDivineFn;
         }
 
         ReloadDtsjz(currentMapFile);   // 读当前地图的传送圈配置
-        
+
         GameUI gameUI;
         gameUI.Init(renderer,SCREEN_W,SCREEN_H);//加载UI按钮
 
@@ -5833,6 +5885,21 @@ std::function<void()> openDivineFn;
                 Log("[GM] F12 管理界面 关闭\n");
                 return;
             }
+            // 授权门禁：在线授权（服务端下发）或本机离线授权文件有效即可开 F12 GM 面板（关闭不受影响）
+            //   调试用 GDXY2_NOAUTH=1 可临时放过（只在本地验证/截图时用）
+            //   移动端为单机版，不走服务端/硬盘离线授权，保持原有可直接打开的行为
+#if !defined(GDXY2_ANDROID)
+            if (!H264_GmAuthorized() && !OfflineAuth::IsValid())
+            {
+                static const bool noAuthBypass = DBG_ENV("GDXY2_NOAUTH") != nullptr;
+                if (!noAuthBypass)
+                {
+                    Log("[授权] 未获得服务端授权，F12 GM 管理界面 被拦住\n");
+                    ChatBox::Get().AddInfo("#R未获得GM授权，无法打开 GM 管理界面");
+                    return;
+                }
+            }
+#endif
             gmWindow.SetRole(hasUiRole ? &uiRole : nullptr);
             gmWindow.Init(renderer, hasUiRole ? &uiRole : nullptr, SCREEN_W, SCREEN_H);
             gmWindow.SetGrowthCallbacks(
@@ -5885,7 +5952,7 @@ std::function<void()> openDivineFn;
                 hasUiRole ? uiRole.DBStr("名称").c_str() : "无");
             // 自检：启动即展开地图下拉（截图核对列表排版/翻页）
             // 自检：GDXY2_GMROLL="n" 在 GM 面板上滚 n 格滚轮（负=向上），验证「逐行滚动」不翻页
-            if (const char* gr = getenv("GDXY2_GMROLL"))
+            if (const char* gr = DBG_ENV("GDXY2_GMROLL"))
             {
                 const int times = atoi(gr);
                 SDL_Event mv{};
@@ -5902,12 +5969,12 @@ std::function<void()> openDivineFn;
                     SDL_PushEvent(&we);
                 }
                 Log("[GM] GMROLL 推入滚轮 %d 格（鼠标挪到 400,520）\n", times);
-            }            if (getenv("GDXY2_GMCOMBO")) gmWindow.DebugOpenCombo();
-            if (getenv("GDXY2_GMCOMBO_OLD")) gmWindow.DebugOpenOldCombo();
+            }            if (DBG_ENV("GDXY2_GMCOMBO")) gmWindow.DebugOpenCombo();
+            if (DBG_ENV("GDXY2_GMCOMBO_OLD")) gmWindow.DebugOpenOldCombo();
             // 自检：启动即按地图号跳图（跨图实测：非 1464 图读 scene_ani_all.bin + 落在第一条装饰）
-            if (const char* gg = getenv("GDXY2_GMGOTO")) gmWindow.DebugGoto(atoi(gg));
+            if (const char* gg = DBG_ENV("GDXY2_GMGOTO")) gmWindow.DebugGoto(atoi(gg));
             // 自检：GDXY2_GMCLICK="x,y" 往 GM 面板的屏幕坐标打一次完整鼠标（走 uiManager 真路径）
-            if (const char* gc = getenv("GDXY2_GMCLICK"))
+            if (const char* gc = DBG_ENV("GDXY2_GMCLICK"))
             {
                 // 支持 "x,y" 或 "x1,y1;x2,y2;..." 连续点击
                 std::string spec(gc);
@@ -5942,7 +6009,11 @@ std::function<void()> openDivineFn;
         };
         if (gmOpenPending) { gmOpenPending = false; gmOpenHook(); }   // 启动自检：口令先到的情况
 
-        // 道具窗口的 Shift+左键 → 弹拆分窗 → 确认后真拆（Inventory::Split）
+        bagWindow.OnRequestItemToChat = [&](int itemId, const std::string& name)
+        {
+            InsertChatItem(itemId, name);
+        };
+        // 道具窗口的 Alt+左键 → 弹拆分窗 → 确认后真拆（Inventory::Split）
         bagWindow.OnRequestSplit = [&](int slot, int count)
         {
             if (!splitWindow.IsInited())
@@ -8014,6 +8085,12 @@ std::function<void()> openDivineFn;
             }
         };
 
+        // 召唤兽窗口：Shift+左键召唤列表 → [召唤兽名] 插入聊天输入框（lua 属性.lua:127-129）
+        summonWindow.OnRequestSummonToChat = [&](const std::string& nid, const std::string& name)
+        {
+            InsertChatLink(name, "summon:" + nid);
+        };
+
         auto ToggleSummon = [&]() {
             if (summonWindow.IsOpen())
             {
@@ -8203,6 +8280,18 @@ std::function<void()> openDivineFn;
             summonWindow.Toggle(SCREEN_W, SCREEN_H);
             Log("[SUMMON] 打开召唤兽窗口 rid=%lld\n", SummonRoleId());
         };
+
+        // 聊天栏点击召唤兽链接 → lua 文本回调左键弹起 t==2：打开召唤兽查看（这里复用召唤兽属性窗并选中对应那只）
+        ChatBox::SetSummonLinkHandler([&](const std::string& nid)
+        {
+            Log("[CHAT] 点击召唤兽链接 nid=%s → 打开召唤兽窗口\n", nid.c_str());
+            if (!summonWindow.IsOpen()) ToggleSummon();
+            if (summonWindow.IsOpen())
+            {
+                summonWindow.SelectNid(nid);
+                uiManager.BringToFront(&summonWindow);
+            }
+        });
 
         // ---- 右上状态栏（lua 界面\界面\状态栏.lua）----
         //   lua 人物头像 左键弹起 -> 窗口层:打开人物()；召唤头像 -> 窗口层:打开召唤()
@@ -9007,7 +9096,7 @@ std::function<void()> openDivineFn;
                 Log("[DIVINE] 打开打造窗口 mode=%d role=%d\n", (int)divineForgeWindow.Mode(), roleId);
             }
         };
-        if (const char* gmAdd = getenv("GDXY2_GMADD"))
+        if (const char* gmAdd = DBG_ENV("GDXY2_GMADD"))
         {
             // 验收辅助：逗号分隔的装备/材料名，逐个塞进背包（F12 同一接口）
             std::string all = gmAdd;
@@ -9037,7 +9126,7 @@ std::function<void()> openDivineFn;
                 start = comma + 1;
             }
         }
-        if (const char* gmSeed3 = getenv("GDXY2_GMSEED3"))
+        if (const char* gmSeed3 = DBG_ENV("GDXY2_GMSEED3"))
         {
             // 验收辅助：与 F12 面板「转生3就绪」按钮同一入口（2转142 + 称谓 + 五法 + 任务物品）
             if (hasUiRole && uiRole.HasData())
@@ -9064,7 +9153,7 @@ std::function<void()> openDivineFn;
             npcDialog.Open(nm, atoi(idS.c_str()), "#Y我要看看这个头像的底子透不透。");
             Log("[NPCDLG] 打开对话 %s 头像=%s\n", nm.c_str(), idS.c_str());
         }
-        if (getenv("GDXY2_GMOPEN") && hasUiRole && uiRole.HasData())
+        if (DBG_ENV("GDXY2_GMOPEN") && hasUiRole && uiRole.HasData())
         {
             // 验收辅助：启动即打开 F12 GM 面板（仅截图/确认按钮布局用）
             gmWindow.SetRole(&uiRole);
@@ -9094,7 +9183,7 @@ std::function<void()> openDivineFn;
             gmWindow.Toggle(SCREEN_W, SCREEN_H);
             Log("[GMOPEN] GM 面板已打开\n");
             // 自检：GDXY2_GMROLL="n" 在 GM 面板上滚 n 格滚轮（负=向上），验证「逐行滚动」不翻页
-            if (const char* gr = getenv("GDXY2_GMROLL"))
+            if (const char* gr = DBG_ENV("GDXY2_GMROLL"))
             {
                 const int times = atoi(gr);
                 SDL_Event mv{};
@@ -9111,10 +9200,10 @@ std::function<void()> openDivineFn;
                     SDL_PushEvent(&we);
                 }
                 Log("[GM] GMROLL 推入滚轮 %d 格（鼠标挪到 400,520）\n", times);
-            }            if (getenv("GDXY2_GMCOMBO")) gmWindow.DebugOpenCombo();
-            if (getenv("GDXY2_GMCOMBO_OLD")) gmWindow.DebugOpenOldCombo();
-            if (const char* gg = getenv("GDXY2_GMGOTO")) gmWindow.DebugGoto(atoi(gg));
-            if (const char* gc = getenv("GDXY2_GMCLICK"))
+            }            if (DBG_ENV("GDXY2_GMCOMBO")) gmWindow.DebugOpenCombo();
+            if (DBG_ENV("GDXY2_GMCOMBO_OLD")) gmWindow.DebugOpenOldCombo();
+            if (const char* gg = DBG_ENV("GDXY2_GMGOTO")) gmWindow.DebugGoto(atoi(gg));
+            if (const char* gc = DBG_ENV("GDXY2_GMCLICK"))
             {
                 // 支持 "x,y" 或 "x1,y1;x2,y2;..." 连续点击
                 std::string spec(gc);
@@ -9142,7 +9231,7 @@ std::function<void()> openDivineFn;
                 }
             }
         }
-        if (const char* gmFillSum = getenv("GDXY2_GMFILLSUMMON"))
+        if (const char* gmFillSum = DBG_ENV("GDXY2_GMFILLSUMMON"))
         {
             // 验收辅助：连续补召唤兽到携带上限（验证「兑换神兽」位满分支）
             if (hasUiRole && uiRole.HasData())
@@ -9159,7 +9248,7 @@ std::function<void()> openDivineFn;
                     ok, n, SummonStore::MaxCarry((int)uiRole.DataNum("转生")), e.c_str());
             }
         }
-        if (const char* gmSum = getenv("GDXY2_GMSUMMON"))
+        if (const char* gmSum = DBG_ENV("GDXY2_GMSUMMON"))
         {
             // 验收辅助：与 F12 面板「召唤兽转生就绪」按钮同一入口
             if (hasUiRole && uiRole.HasData())
@@ -9171,7 +9260,7 @@ std::function<void()> openDivineFn;
                     Log("[GMSUMMON] 失败: %s\n", e.c_str());
             }
         }
-        if (const char* gmsf = getenv("GDXY2_GMSFSHX"))
+        if (const char* gmsf = DBG_ENV("GDXY2_GMSFSHX"))
         {
             // 验收辅助：给参战召唤兽写 飞升/化形（lua 接口.lua:661-666 的潜力加成依赖）
             int fs = 0, hx = 0;
@@ -9190,7 +9279,7 @@ std::function<void()> openDivineFn;
                     Log("[GMSFSHX] 失败: %s\n", e.c_str());
             }
         }
-        if (getenv("GDXY2_GMDIVINE"))
+        if (DBG_ENV("GDXY2_GMDIVINE"))
         {
             // 验收辅助：造一只类型>=5 的神兽（超级蝙蝠 Lv100 0转），给神兽大将飞升用
             if (hasUiRole && uiRole.HasData())
@@ -9202,7 +9291,7 @@ std::function<void()> openDivineFn;
                     Log("[GMDIVINE] 失败: %s\n", e.c_str());
             }
         }
-        if (const char* gmsfz = getenv("GDXY2_GMSFZ"))
+        if (const char* gmsfz = DBG_ENV("GDXY2_GMSFZ"))
         {
             int zs = 0, lv = 0;
             std::sscanf(gmsfz, "%d,%d", &zs, &lv);
@@ -9219,7 +9308,7 @@ std::function<void()> openDivineFn;
                     Log("[GMSFZ] 失败: %s\n", e.c_str());
             }
         }
-        if (const char* gmSilver = getenv("GDXY2_GMSILVER"))
+        if (const char* gmSilver = DBG_ENV("GDXY2_GMSILVER"))
         {
             // 验收辅助：把银子写成指定值（GM「银子」按钮同入口）
             if (hasUiRole && uiRole.HasData())
@@ -9590,7 +9679,23 @@ std::function<void()> openDivineFn;
         // 信息栏按钮绑定
         gameUI.infoBar.OnOpenMiniMap = ToggleMiniMap;
         gameUI.infoBar.OnOpenWorldMap = ToggleWorldMap;
-        gameUI.infoBar.OnOpenMall = ToggleShop;
+        // 商城按钮同样走授权门禁：在线授权或离线授权有效才可打开多宝阁
+        //   移动端单机版不做授权门禁
+        gameUI.infoBar.OnOpenMall = [&]() {
+#if !defined(GDXY2_ANDROID)
+            if (!H264_GmAuthorized() && !OfflineAuth::IsValid())
+            {
+                static const bool noAuthBypass = DBG_ENV("GDXY2_NOAUTH") != nullptr;
+                if (!noAuthBypass)
+                {
+                    Log("[授权] 未获得服务端授权，左上角商城按钮 被拦住\n");
+                    ChatBox::Get().AddInfo("#R未获得GM授权，商城暂不可用,#W234517797QQ群#R免费授权。");
+                    return;
+                }
+            }
+#endif
+            ToggleShop();
+        };
         gameUI.infoBar.OnOpenAssist = ToggleQuickTeam;
         gameUI.infoBar.OnOpenPartner = TogglePartnerWindow;
 
@@ -9668,7 +9773,7 @@ std::function<void()> openDivineFn;
         // GDXY2_SHOPHOVER=<0..8>    悬停当前页商品（截图看 lua 物品提示）
         // GDXY2_SHOPDRAG=1          标题带拖动 +150,+80，随后点新坐标的第二个分类，
         //                           用 CurrentCategory() 变化验证 OnMove 是否重排命中矩形
-        if (const char* om = getenv("GDXY2_OPENMALL"))
+        if (const char* om = DBG_ENV("GDXY2_OPENMALL"))
         {
             if (atoi(om) != 0 && !shopWindow.IsOpen()) ToggleShop();
         }
@@ -10039,6 +10144,7 @@ std::function<void()> openDivineFn;
                     }
                     // 任务怪：进图按 TaskMonster 刷怪规则刷（lua task\*.lua 生成怪物 → 地图:添加NPC）
                     SpawnTaskMonsters(npcCtx, newMapId);
+                    RefreshIslandNpc(npcCtx);   // 海岛寻人：进 1213 珊瑚海岛立刻补出找人 NPC
                     // 上面 push_back 可能让 simPlayer 指向的旧元素失效 → 重新定位
                     simPlayer = nullptr;
                     for (auto& npc : npcList)
@@ -10095,10 +10201,12 @@ std::function<void()> openDivineFn;
                     }
                     gmLandOnMapId = 0;
                 }
+                #ifndef GDXY2_RELEASE
                 if (window) {
                     std::string title = "MAP - " + GbkToUtf8(currentMapFile.c_str());
                     SDL_SetWindowTitle(window, title.c_str());
                 }
+#endif
                 Log("[TRANSFER] 成功 -> %s 英雄格(%.1f,%.1f)\n",
                     currentMapFile.c_str(), heroWorldX / 20.0f, heroWorldY / 20.0f);
                 ChatBox::Get().AddInfo("#Y你进入了新的场景。");
@@ -11424,6 +11532,7 @@ std::function<void()> openDivineFn;
             gameUI.hero8.SetEnabled(false);
             gameUI.hero11.SetEnabled(false);   // 战斗中不许开人物属性
             gameUI.hero10.SetEnabled(false);   // 战斗中的背包入口只走"道具"按钮（打开战斗道具窗）
+            gameUI.hero9.SetEnabled(false);    // 战斗中「组队」与上面几个同状态：进战斗关掉，出战斗恢复
             // ---- 伙伴（机器人）参战：快照「伙伴窗口」里标了参战的那几个 ----
             //   lua 界面_伙伴.lua：参战按钮 → __rpc:角色_招募机器人(种族,性别,外形,技能,辅助技能)
             //   服务端把它们当队伍成员排在 2..5 号位，所以这里进战斗时就定格，
@@ -12173,6 +12282,7 @@ std::function<void()> openDivineFn;
             gameUI.hero8.SetEnabled(true);
             gameUI.hero11.SetEnabled(true);
             gameUI.hero10.SetEnabled(true);
+            gameUI.hero9.SetEnabled(true);     // 「组队」随其它按钮一起恢复
             battleField.Clear();
             actionPlayer.ClearActors();   // 先解绑：下面 Release 后这些精灵随时可能被下一次编队释放
             actionPlayer.Reset();
@@ -12329,7 +12439,7 @@ std::function<void()> openDivineFn;
                 boxes[i]->Draw(renderer, r.x, r.y);       // 先画文字 / 光标 / 补全面板
             }
 
-            if (focusBox >= 0) {
+            if (focusBox >= 0 && boxes[focusBox]->IsFocused()) {
                 const SDL_Rect& b = boxes[focusBox]->GetBounds();
                 SDL_Rect caretRect = { b.x + (int)boxes[focusBox]->GetCaretX(), b.y, 2, b.h };
                 SDL_SetTextInputRect(&caretRect);//告诉输入法光标位置，显示候选框
@@ -12972,10 +13082,10 @@ std::function<void()> openDivineFn;
                 }
                 // 自检：GDXY2_QUEST_SET=<任务名>|<键>|<值> 首帧直接写任务键值（仅调试）
                 static bool questSetDone = false;
-                if (!questSetDone && std::getenv("GDXY2_QUEST_SET"))
+                if (!questSetDone && DBG_ENV("GDXY2_QUEST_SET"))
                 {
                     questSetDone = true;
-                    const std::string qv = ToUtf8Auto(std::getenv("GDXY2_QUEST_SET"));
+                    const std::string qv = ToUtf8Auto(DBG_ENV("GDXY2_QUEST_SET"));
                     // 支持用 ';' 串多组：任务|键|值;任务|键|值（一次启动写完多组，便于批量自检）
                     size_t sp = 0;
                     while (sp <= qv.size())
@@ -13031,7 +13141,7 @@ std::function<void()> openDivineFn;
                 if (!itemGiveDone)
                 {
                     itemGiveDone = true;
-                    if (const char* ig = std::getenv("GDXY2_ITEMGIVE"))
+                    if (const char* ig = DBG_ENV("GDXY2_ITEMGIVE"))
                     {
                         // 语法：GDXY2_ITEMGIVE=<物品名> 或 <物品名>|<数量>（自检造堆叠用）
                         std::string raw = ig;
@@ -13520,6 +13630,7 @@ std::function<void()> openDivineFn;
                     RefreshXunfangNpc(npcCtx);
                     RefreshDigongNpc(npcCtx);
                     RefreshDatuNpc(npcCtx);
+                    RefreshIslandNpc(npcCtx);
                     RefreshFieldEventNpc(npcCtx);
                     RefreshShimenNpc(npcCtx);
                     RefreshDishaNpc(npcCtx);
@@ -14399,6 +14510,9 @@ std::function<void()> openDivineFn;
                     { SDL_GetMouseState(&wx, &wy); hasPos = true; }
                     if (hasPos) overUiWindow = uiManager.IsWindowAt(wx, wy);
                 }
+                // 模态窗（输入窗口 / 确认购买 / 拆分数量）打开时，主界面聊天框整个让路：
+                //   不抢鼠标焦点、不吃键盘/文字、回车也不按聊天发送处理。
+                const bool modalWinOpen = inputWindow.IsOpen() || buyWindow.IsOpen() || splitWindow.IsOpen();
                 // ---- NPC / 道具选择对话窗（模态，lua 对话:消息结束 return true）----
                 // 孔明灯、飞行旗、游侠盟锦囊等从头像=0 的背包道具打开时，对话框就是最上层
                 // 模态窗：不能再因为鼠标也落在背包矩形里就绕过本窗，否则点击会穿透成
@@ -14451,18 +14565,18 @@ std::function<void()> openDivineFn;
                 // ---- 左下角频道按钮（lua 聊天栏.lua 频道按钮 + 频道控件）----
                 //   必须排在 ChatBox 之前：弹出列表往上伸进聊天面板区域，
                 //   否则列表行会被面板先吃掉，点不到
-                if (!targetUIHidden && !overUiWindow && gameUI.HandleChannelEvent(e)) continue;
+                if (!targetUIHidden && !modalWinOpen && !overUiWindow && gameUI.HandleChannelEvent(e)) continue;
                 // ---- iOS：聊天栏 9 个工具栏按钮的手指兜底 ----
                 //   SDL 的触摸→鼠标合成在 iOS 真机上常只有 DOWN 没有 UP，导致最左
                 //   「收起/展开聊天栏」点了没反应（安卓合成完整，不受影响）。
                 //   ChatBox 内部有去重：鼠标路径已成功点击过就不重复执行。
 #if defined(GDXY2_IOS)
-                if (!targetUIHidden && !overUiWindow &&
+                if (!targetUIHidden && !modalWinOpen && !overUiWindow &&
                     (e.type == SDL_FINGERDOWN || e.type == SDL_FINGERMOTION || e.type == SDL_FINGERUP) &&
                     ChatBox::Get().HandleFingerEvent(e, SCREEN_W, SCREEN_H))
                     continue;
 #endif
-                if (!targetUIHidden && !overUiWindow && ChatBox::Get().HandleEvent(e)) continue;
+                if (!targetUIHidden && !modalWinOpen && !overUiWindow && ChatBox::Get().HandleEvent(e)) continue;
                 if (e.type == SDL_KEYDOWN && getenv("GDXY2_KEYLOG"))
                     Log("[KEY] sym=%d repeat=%d focusBox=%d\n", (int)e.key.keysym.sym, (int)e.key.repeat, focusBox);
                 // ---- 打开窗口快捷键：严格对齐 lua ----
@@ -14618,6 +14732,13 @@ std::function<void()> openDivineFn;
                             (uiManager.IsWindowAt(px, py) || uiManager.HasMouseCapture());
                         if (overWindow) {
                             uiTriedEarly = true;
+                            // 战斗中指针压在窗口上按下：先清掉主聊天框/其它窗口输入框的焦点，
+                            // 被点中的窗口会在自己的按下处理里把它的输入框重新聚焦。
+                            if (e.type == SDL_MOUSEBUTTONDOWN && !modalWinOpen) {
+                                TextBox::ClearActiveFocus();
+                                focusBox = -1;
+                                ApplyFocus();
+                            }
                             if (uiManager.HandleEvent(e)) {
                                 if (e.type == SDL_MOUSEBUTTONDOWN)
                                     Log("[WINDOW] 战斗中窗口优先：btn=%d at (%d,%d) 由界面窗口处理\n",
@@ -14780,13 +14901,22 @@ std::function<void()> openDivineFn;
                 }
 
                 // ==================== 输入框焦点路由 ====================
+                // 0) 鼠标按在窗口层上：窗口自己的输入框才该拿到焦点，
+                //    先把主界面聊天输入框（以及其它窗口残留的焦点）清掉。
+                //    被点中的窗口输入框会在它自己的 SDL_MOUSEBUTTONDOWN 处理里重新聚焦。
+                if (e.type == SDL_MOUSEBUTTONDOWN && overUiWindow && !modalWinOpen) {
+                    TextBox::ClearActiveFocus();
+                    focusBox = -1;
+                    ApplyFocus();
+                }
                 // 1) 鼠标左键按下：先判断点中了哪个框，把焦点移过去
-                if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT && !overUiWindow) {
+                if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT &&
+                    !overUiWindow && !modalWinOpen) {
                     for (int i = 0; i < (int)boxes.size(); ++i) {
                         const SDL_Rect& r = boxes[i]->GetBounds();
                         if (e.button.x >= r.x && e.button.x < r.x + r.w &&
                             e.button.y >= r.y && e.button.y < r.y + r.h) {
-                            if (focusBox != i) { focusBox = i; ApplyFocus(); }
+                            if (focusBox != i || !boxes[i]->IsFocused()) { focusBox = i; ApplyFocus(); }
 #if defined(GDXY2_ANDROID)
                             else {
                                 // 安卓二次点击同一个框：框一直是聚焦态（SetFocused(true) 会
@@ -14811,8 +14941,28 @@ std::function<void()> openDivineFn;
                 //    单机没有 nid 体系，nid 先写 0；说话人取当前读档角色名（没有就用"英雄"）
                 if (e.type == SDL_KEYDOWN && e.key.repeat == 0 &&
                     (e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_KP_ENTER) &&
-                    focusBox >= 0 && !boxes[focusBox]->GetText().empty()) {
+                    !modalWinOpen && focusBox >= 0 && boxes[focusBox]->IsFocused() &&
+                    !boxes[focusBox]->GetText().empty()) {
                     std::string said = boxes[focusBox]->GetText();
+                    // Shift+左键插入的道具/召唤兽 [名称] → 绿色可点击富文本链接 #[ [名称]$链接#]
+                    //   （对齐 lua 输入框:发送聊天文本：对象标识替换为 #G#m(nid)[名称]#m#n）
+                    if (!chatLinks.empty())
+                    {
+                        std::string linked;
+                        size_t pos = 0;
+                        for (const auto& entry : chatLinks)
+                        {
+                            const std::string& token = entry.first;
+                            const size_t at = said.find(token, pos);
+                            if (at == std::string::npos) continue;   // 玩家已删掉/被框宽裁掉的就跳过
+                            linked.append(said, pos, at - pos);
+                            linked += "#G#[" + token + "$" + entry.second + "#]#n";
+                            pos = at + token.size();
+                        }
+                        linked.append(said, pos, std::string::npos);
+                        said = linked;
+                        chatLinks.clear();
+                    }
                     Log("[CHAT] 回车发送: %s（说话人=%s）\n", said.c_str(), heroName.c_str());
                     const bool chatSent = SendChatText(said);
                     // 头顶气泡（lua 角色\界面.lua:168-217 聊天_发送周围 / 聊天_发送队伍）：
@@ -14854,12 +15004,14 @@ std::function<void()> openDivineFn;
 #endif
                     continue;
                 }
-                // 窗口层画在输入框之上：鼠标压在窗口上时，别让输入框抢走这次点击（否则窗口点不亮）
-                if (focusBox >= 0 &&
+                // 窗口层画在输入框之上：鼠标压在窗口上时，别让输入框抢走这次点击（否则窗口点不亮）；
+                // 模态窗打开时主聊天框整体让路；主聊天框已被窗口输入框抢走焦点时同样不喂。
+                if (!modalWinOpen && focusBox >= 0 && boxes[focusBox]->IsFocused() &&
                     !(overUiWindow && (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP)) &&
                     boxes[focusBox]->HandleEvent(e)) continue;
                 // 3) Tab 轮换焦点（框里补全面板开着时 Tab 会先被 TextBox 自己吃掉）
-                if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_TAB && e.key.repeat == 0) {
+                if (!modalWinOpen && e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_TAB &&
+                    e.key.repeat == 0 && focusBox >= 0 && boxes[focusBox]->IsFocused()) {
                     focusBox = (focusBox + 1) % (int)boxes.size();
                     ApplyFocus();
                     continue;
@@ -14870,19 +15022,13 @@ std::function<void()> openDivineFn;
                 //空格键监听
                 if (e.type == SDL_KEYDOWN && e.key.repeat == 0)
                 {
-                    if (e.key.keysym.sym == SDLK_SPACE)
+                    // Ctrl+空格 = 地图遮罩开/关（默认打开）
+                    // 注：原「空格 = 装饰实例白框 + 编号」的快捷键已取消，改由
+                    //     F12 GM 面板的「地图特效调试」复选框控制。
+                    if (e.key.keysym.sym == SDLK_SPACE && (e.key.keysym.mod & KMOD_CTRL))
                     {
-                        if (e.key.keysym.mod & KMOD_CTRL)
-                        {
-                            // Ctrl+空格 = 地图遮罩开/关（默认打开）
-                            g_showMaskOverlay = !g_showMaskOverlay;
-                            Log("[MASK] 地图遮罩 = %s\n", g_showMaskOverlay ? "ON" : "OFF");
-                        }
-                        else
-                        {
-                            // 空格 = 装饰实例的白色边框 + 编号（跟核对表对号）
-                            sceneAnims.ToggleIndexOverlay();
-                        }
+                        g_showMaskOverlay = !g_showMaskOverlay;
+                        Log("[MASK] 地图遮罩 = %s\n", g_showMaskOverlay ? "ON" : "OFF");
                     }
                 }
                 // ── 装饰特效微调（; 开关，见下方按键表）
@@ -15365,6 +15511,47 @@ std::function<void()> openDivineFn;
                                         }
                                         break;
                                     }
+                                    // ---- 海岛寻人（lua task\海岛寻人.lua:136）：点中找人 NPC → 完成 + 对话，不进战斗 ----
+                    if (npc.questNpc == IslandFind::kQuestName)
+                    {
+                        IslandFind::Spawn isp;
+                        if (IslandFind::Active(roleId) && IslandFind::Load(roleId, &isp))
+                        {
+                            const long long ilv = (hasUiRole && uiRole.HasData()) ? RoleLevelOf(uiRole) : 1;
+                            const long long ireinc = (hasUiRole && uiRole.HasData()) ? uiRole.DataNum("转生") : 0;
+                            const IslandFind::FinishInfo ifi = IslandFind::Finish(roleId, ilv, ireinc);
+                            if (ifi.finished)
+                            {
+                                if (ifi.silver > 0 && TaskReward::AddSilver(roleId, ifi.silver))
+                                    GainSilverPopup(ifi.silver);
+                                if (ifi.exp > 0 && hasUiRole && uiRole.HasData())
+                                {
+                                    const long long iLvBefore = uiRole.DataNum("等级");
+                                    TaskGainExp(uiRole, roleId, ifi.exp);
+                                    std::string iErr;
+                                    if (!RoleSaveData(uiRole, &iErr))
+                                        Log("[ISLAND] 经验落库失败：%s\n", iErr.c_str());
+                                    Log("[ISLAND] 任务完成 经验+%lld（等级%lld）%lld级→%lld级\n",
+                                        ifi.exp, ilv, iLvBefore, uiRole.DataNum("等级"));
+                                    if (heroAttrWindow.IsOpen()) heroAttrWindow.SetRole(&uiRole);
+                                }
+                                if (questWindow.IsOpen()) questWindow.LoadFromDb(roleId);
+                                Log("[ISLAND] 点击 %s 完成海岛寻人 位置=%s 奖励 银子%d 经验%lld\n",
+                                    isp.name.c_str(), isp.loc.c_str(), ifi.silver, ifi.exp);
+                            }
+                            npc.visible = false;   // lua map:删除NPC(self.NPC)
+                            npcOpenQuest = npc.questNpc;
+                            npcOpenScript.clear();
+                            npcDialog.Open(npc.name, npc.avatarId,
+                                           "最近发现珊瑚海岛上有怪物出没，你还尽快回村吧。\nmenu\n");
+                        }
+                        else
+                        {
+                            // lua NPC对话：没这条任务 / 不是任务里那只 → '我认识你么？#24'
+                            npcDialog.Open(npc.name, npc.avatarId, "我认识你么？#24");
+                        }
+                        break;
+                    }
                                     if (!npc.questNpc.empty())
                                     {
                                         std::string body;
@@ -15738,7 +15925,9 @@ std::function<void()> openDivineFn;
                                 Log("[FOLLOW] 取消跟随（点击地图）\n");
                             }
                             StartHeroMove(wx, wy);
-                            // slowWalkMode  = true;   // 已合并，不再使用
+#if !defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)
+                            slowWalkMode  = true;   // PC 左键点地图：慢走（walk.tcp + 慢速）；移动端保持原样
+#endif
                             isDragging    = false;
                             lastMouseX = e.button.x;
                             lastMouseY = e.button.y;
@@ -15761,14 +15950,14 @@ std::function<void()> openDivineFn;
                         }
                         followRemoteRoleId = 0;
                         StartHeroMove(wx, wy);
-                        // slowWalkMode  = false;  // 已合并，不再使用
+                        slowWalkMode  = false;  // 右键点地图：快跑（run.tcp + 原速）
                         isDragging    = false;
                         lastMouseX = e.button.x;
                         lastMouseY = e.button.y;
                     }
                 }
 
-                if (e.type == SDL_KEYDOWN)
+                if (e.type == SDL_KEYDOWN && !uiConsumed && !modalWinOpen)
                 {
                     const float KEY_STEP = 64.0f;
                     bool keyMoved = false;
@@ -15966,7 +16155,7 @@ std::function<void()> openDivineFn;
                 }
             }
             const float HERO_RUN_SPEED  = 200.0f;
-            // const float HERO_WALK_SPEED = 80.0f;   // 废弃：慢走档取消，统一 HERO_RUN_SPEED
+            const float HERO_WALK_SPEED = 80.0f;    // PC 左键点地图的慢走速度
 
             // 英雄沿自己的 A* 路点前进（普通点击走路 / 跟随模拟玩家共用这一段）
             auto AdvanceHero = [&](float dt) {
@@ -15978,20 +16167,23 @@ std::function<void()> openDivineFn;
                 float dx = curTX - heroWorldX;
                 float dy = curTY - heroWorldY;
                 float dist = sqrtf(dx * dx + dy * dy);
-                float step = HERO_RUN_SPEED * dt;   // 统一快走：左键寻路/小地图/NPC 链接都走右键点地图那档速度
+                const bool  walkSlow = slowWalkMode;
+                const float moveSpeed = walkSlow ? HERO_WALK_SPEED : HERO_RUN_SPEED;
+                const HeroAnim::Action moveAction = walkSlow ? HeroAnim::Action::Walk : HeroAnim::Action::Run;
+                float step = moveSpeed * dt;
                 if (getenv("GDXY2_MOVELOG")) {
                     static Uint32 moveLogAt = 0;
                     if (SDL_GetTicks() - moveLogAt > 500) {
                         moveLogAt = SDL_GetTicks();
                         Log("[MOVE] pos %.0f,%.0f 目标 %.0f,%.0f step/帧=%.2f 速度=%.0f\n",
-                            heroWorldX, heroWorldY, targetWorldX, targetWorldY, step, HERO_RUN_SPEED);
+                            heroWorldX, heroWorldY, targetWorldX, targetWorldY, step, moveSpeed);
                     }
                 }
                 if (dist <= step) {
                     heroWorldX = curTX; heroWorldY = curTY;
                     if (heroPathIdx < heroPath.size()) {
                         ++heroPathIdx;
-                        hero->Play(HeroAnim::Action::Run);
+                        hero->Play(moveAction);
                     } else {
                         heroWorldX = targetWorldX; heroWorldY = targetWorldY;
                         isWalking = false;
@@ -16011,7 +16203,7 @@ std::function<void()> openDivineFn;
                             Log("[DIR] 英雄朝向 → %d（dx=%.1f dy=%.1f）\n", heroDir8, dx, dy);
                         }
                     }
-                    hero->Play(HeroAnim::Action::Run);
+                    hero->Play(moveAction);
                 }
             };
 
@@ -17359,7 +17551,7 @@ std::function<void()> openDivineFn;
                 const bool tradeAuto = (std::getenv("GDXY2_TRADE_AUTO") != nullptr);
                 auto AutoTradeOffer = [&]() {
                     long long sv = 0;
-                    if (const char* s = std::getenv("GDXY2_TRADE_SILVER")) sv = std::atoll(s);
+                    if (const char* s = DBG_ENV("GDXY2_TRADE_SILVER")) sv = std::atoll(s);
                     std::vector<PlayerTrade::OfferItem> items;
                     if (std::getenv("GDXY2_TRADE_ITEM") || std::getenv("GDXY2_TRADE_ITEM_NAME"))
                     {
@@ -19731,14 +19923,14 @@ std::function<void()> openDivineFn;
                 }
                 // 自检（GDXY2_GMSHOUT="文本"）：直接走 ＧＭ 频道那条分支打一条顶部气泡
                 static bool gmShoutDone = false;
-                if (!gmShoutDone && getenv("GDXY2_GMSHOUT")) {
+                if (!gmShoutDone && DBG_ENV("GDXY2_GMSHOUT")) {
                     gmShoutDone = true;
                     ChatBox::Get().SetChannel(4);                 // 4 = ＧＭ（kChannelIcon{66,65,67,69,70,72}）
-                    const std::string gm = ToUtf8Auto(getenv("GDXY2_GMSHOUT"));
+                    const std::string gm = ToUtf8Auto(DBG_ENV("GDXY2_GMSHOUT"));
                     mapBubble.SayGm(gm);
                     Log("[SHOUT] 自检 ＧＭ 气泡: %s\n", gm.c_str());
                     // 队列自检：连着再塞两条，屏幕上必须始终只有 1 个气泡（队首显示完才轮到下一条）
-                    if (getenv("GDXY2_GMSHOUT_QUEUE"))
+                    if (DBG_ENV("GDXY2_GMSHOUT_QUEUE"))
                     {
                         mapBubble.SayGm(gm + "（第2条）");
                         mapBubble.SayGm(gm + "（第3条）");
@@ -19912,6 +20104,136 @@ std::function<void()> openDivineFn;
                     oldMapTexture=nullptr;
                 }
             }
+
+            #if !defined(GDXY2_ANDROID)
+            // 授权兜底：与服务端断开时在线授权回到未授权（重连握手完成后服务端会重新下发一次）；
+            //   但本机离线授权文件仍在有效期内时，商城与 F12 依旧可用（断网使用场景）。
+            if (!H264_Connected() && H264_GmAuthorized())
+            {
+                H264_SetGmAuthorized(0);
+                if (OfflineAuth::IsValid())
+                {
+                    Log("[授权] 与服务端断开，在线授权失效；离线授权仍有效（剩余 %d 天），F12 / 商城按钮 保持可用\n",
+                        OfflineAuth::DaysRemaining());
+                }
+                else
+                {
+                    Log("[授权] 与服务端断开，授权状态回到未授权（F12 / 商城按钮 禁用）\n");
+                    if (gmWindow.IsOpen()) gmWindow.Close();
+                    if (shopWindow.IsOpen())
+                    {
+                        if (buyWindow.IsOpen()) buyWindow.Close();
+                        shopWindow.Close();
+                    }
+                }
+            }
+
+            // ---- 服务端 GM 管理指令（服务端界面【GM管理】下发，后台线程收包，这里每帧处理）----
+            {
+                H264_GmCommand gmCmd;
+                while (H264_PollGmCommand(&gmCmd))
+                {
+                    if (gmCmd.op == H264_GM_OP_ADD_XIANYU)
+                    {
+                        if (!hasUiRole || !uiRole.HasData())
+                        {
+                            Log("[GM] 收到服务端指令：仙玉 +%lld，但当前未进入角色，已忽略\n", gmCmd.value);
+                            continue;
+                        }
+                        std::string gmErr;
+                        const long long gmUid = uiRole.DBNum("uid");
+                        const long long gmBefore = ItemStore::GetXianYu(gmUid);
+                        if (GmAdmin::AddXianYu(uiRole, gmCmd.value, &gmErr))
+                        {
+                            const long long gmAfter = ItemStore::GetXianYu(gmUid);
+                            Log("[GM] 服务端指令：仙玉 +%lld（%lld → %lld）\n", gmCmd.value, gmBefore, gmAfter);
+                            ChatBox::Get().AddInfo("[GM] 服务端已增加仙玉 " + std::to_string(gmCmd.value) +
+                                                   "，当前 " + std::to_string(gmAfter));
+                            Inventory::Get().ReloadFromDb();
+                            if (bagWindow.IsOpen()) bagWindow.Refresh();
+                            if (heroAttrWindow.IsOpen()) heroAttrWindow.SetRole(&uiRole);
+                            if (resistWindow.IsOpen()) resistWindow.Refresh();
+                            if (gmWindow.IsOpen()) gmWindow.Refresh();
+                        }
+                        else
+                        {
+                            Log("[GM] 服务端指令：仙玉 +%lld 失败：%s\n", gmCmd.value, gmErr.c_str());
+                        }
+                    }
+                    else if (gmCmd.op == H264_GM_OP_ADD_ITEM)
+                    {
+                        // 预留接口：服务端增加道具（数量 gmCmd.value，物品名 gmCmd.text）
+                        // TODO：接入 GmAdmin::AddItem（注意 text 为服务端 GBK 字节，需转 UTF-8）
+                        Log("[GM] 预留接口：服务端增加道具 %s ×%lld（暂未实现）\n", gmCmd.text, gmCmd.value);
+                    }
+                    else if (gmCmd.op == H264_GM_OP_ADD_EQUIP)
+                    {
+                        // 预留接口：服务端增加装备（装备名 gmCmd.text）
+                        // TODO：接入 GmAdmin::AddItem（装备走带数据 blob 的入库分支）
+                        Log("[GM] 预留接口：服务端增加装备 %s（暂未实现）\n", gmCmd.text);
+                    }
+                    else if (gmCmd.op == H264_GM_OP_SET_AUTH)
+                    {
+                        // 服务端在线授权位：1=放开 F12 GM 面板 + 左上角商城按钮；0=收回
+                        //   若本机离线授权仍在有效期内，则以离线授权为准保持可用
+                        const int granted = (gmCmd.value != 0) ? 1 : 0;
+                        H264_SetGmAuthorized(granted);
+                        const bool offOk = OfflineAuth::IsValid();
+                        Log("[授权] 服务端下发在线授权=%d（离线授权=%s 剩余%d天）\n", granted,
+                            offOk ? "有效" : "无/无效", offOk ? OfflineAuth::DaysRemaining() : 0);
+                        if (granted)
+                            ChatBox::Get().AddInfo("#GGM已授权：商城按钮已放开");
+                        else if (offOk)
+                            ChatBox::Get().AddInfo("#GGM已取消在线授权，本机离线授权仍有效：商城按钮保持可用");
+                        else
+                            ChatBox::Get().AddInfo("#RGM已取消授权：商城按钮已禁用");
+                        if (!granted && !offOk)
+                        {
+                            // 在线授权和离线授权都没有时，把已经开着的窗口关掉，避免"开着还能继续点"
+                            if (gmWindow.IsOpen()) gmWindow.Close();
+                            if (shopWindow.IsOpen())
+                            {
+                                if (buyWindow.IsOpen()) buyWindow.Close();
+                                shopWindow.Close();
+                            }
+                        }
+                    }
+                    else if (gmCmd.op == H264_GM_OP_SET_OFFLINE_AUTH)
+                    {
+                        // 服务端 GM 窗口【离线授权】下发：客户端验签成功后加密写入 data/offline_auth.dat
+                        if (!g_offlineDiskId[0]) H264_GetDiskUniqueId(g_offlineDiskId, (int)sizeof(g_offlineDiskId));
+                        OfflineAuth::Status oa = OfflineAuth::Install(gmCmd.text, g_offlineDiskId);
+                        if (oa.code == OfflineAuth::OK)
+                        {
+                            Log("[授权] 离线授权安装成功：硬盘ID=%s 剩余%d天（已加密保存 data/offline_auth.dat）\n",
+                                g_offlineDiskId[0] ? g_offlineDiskId : "(空)", oa.daysRemaining);
+                            ChatBox::Get().AddInfo("#G离线授权成功：断网后仍可使用商城（剩余 " +
+                                                   std::to_string(oa.daysRemaining) + " 天）");
+                        }
+                        else
+                        {
+                            const char* why = "未知错误";
+                            switch (oa.code)
+                            {
+                                case OfflineAuth::ERR_NO_DISK:   why = "取不到本机硬盘标识"; break;
+                                case OfflineAuth::ERR_FORMAT:    why = "授权码格式错误"; break;
+                                case OfflineAuth::ERR_MACHINE:   why = "授权码不是绑定本机硬盘的"; break;
+                                case OfflineAuth::ERR_EXPIRED:   why = "授权码已过期"; break;
+                                case OfflineAuth::ERR_TIME:      why = "授权码签发时间异常"; break;
+                                case OfflineAuth::ERR_SIGNATURE: why = "签名校验失败（授权码无效）"; break;
+                                case OfflineAuth::ERR_FILE:      why = "授权文件写入失败"; break;
+                                default: break;
+                            }
+                            Log("[授权] 离线授权安装失败：原因码=%d（%s） 硬盘ID=%s\n",
+                                oa.code, why, g_offlineDiskId[0] ? g_offlineDiskId : "(空)");
+                            ChatBox::Get().AddInfo(std::string("#R[授权] 离线授权失败：") + why);
+                        }
+                        // 把安装后的真实离线授权状态回报给服务端 GM 窗口（成功→已授权，失败→保持原状态）
+                        H264_SetOfflineAuthStatus(OfflineAuth::IsValid() ? 1 : 0, OfflineAuth::DaysRemaining());
+                    }
+                }
+            }
+#endif // !GDXY2_ANDROID
 
             uiManager.Update();
             confirmDialog.Update(dt);
@@ -20343,11 +20665,24 @@ std::function<void()> openDivineFn;
             mapAnims.Update(dt);
             sceneAnims.Update(dt);
             if (map) sceneAnims.SetMapSize(map->width, map->height);
+            // 地图特效调试（白框 + 编号）：由 F12 GM 面板「地图特效调试」复选框控制（原空格键已取消）。
+            //   面板没初始化过时不动，保留 GDXY2_SCENEANI_INDEX 环境变量的初始状态。
+            if (gmWindow.Inited()) sceneAnims.SetIndexOverlay(gmWindow.MapFxDebug());
+
+            // F12 GM 面板底部调试复选框的当前状态（每帧读一次；面板关掉后仍保持）
+            const bool showObstaclesDbg  = showCells || gmWindow.ShowObstacles();
+            const bool showAnimBorderDbg = gmWindow.ShowAnimBorder();
+            if (gmWindow.Inited()) {
+                // 「遮罩」复选框复用原有遮罩边框调试接口 g_showMaskDebug（同 GDXY2_MASKBORDER：
+                //   遮罩红框 + 绿色底边线 + 遮罩加浓），不另写绘制；连带传送圈逐帧边框一起跟随
+                g_showMaskDebug = gmWindow.ShowMaskBorder();
+                if (csq) csq->SetDebugBox(g_showMaskDebug);
+            }
 
             // 障碍格
-            if (showCells) {
+            if (showObstaclesDbg) {
                 SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-                SDL_SetRenderDrawColor(renderer, 255, 0, 0, 60);
+                SDL_SetRenderDrawColor(renderer, 255, 0, 0, 110);
                 int cellRows = map->height / 20;
                 int cellCols = map->width  / 20;
                 int gy0 = std::max(0, viewY / 240 * 12 - 12);
@@ -20522,6 +20857,9 @@ std::function<void()> openDivineFn;
             // 排序逻辑结束
             for (auto& ent : renderList) {
                 if (ent.kind == 0) {
+                    // F12 GM「动画边框」复选框：复用 Was 自带的调试边框接口 SetDebugBox
+                    //   （蓝=帧矩形，绿=内容框，品红=锚点基准线，青=锚点十字，见 Was::DrawDebugBox）
+                    if (Was* hw = hero->CurrentWas()) hw->SetDebugBox(showAnimBorderDbg);
                     hero->RenderAlpha(renderer, heroScreenX, heroScreenY, (unsigned char)(heroMaskAlpha + 0.5f));//角色（被遮罩挡住时淡出）
 
                     // 地图 addon 特效（lua 状态:显示 → _topani：和角色共用脚底锚点、画在角色之上、名字之下）
@@ -20586,6 +20924,8 @@ std::function<void()> openDivineFn;
                     float npcPixelY = npc.worldY * 20.0f;
                     int sx = (int)round(npcPixelX - camX);
                     int sy = (int)round(npcPixelY - camY);
+                    // F12 GM「动画边框」复选框：复用 Was::SetDebugBox（NPC / 刷出的怪 / 假人 / 玩家对象全走这里）
+                    if (Was* nw = npc.sprite->CurrentWas()) nw->SetDebugBox(showAnimBorderDbg);
                     npc.sprite->RenderAlpha(renderer, sx, sy, (unsigned char)(npcMaskAlpha[ent.index] + 0.5f));//NPC
                     // ===== 假人队长头顶标志（同主角：addon/leader 常驻循环，锚点=脚底往上一身高）=====
                     //   自走队伍的队长（freeTeamLeader）在 lua 里就是"置队长(true)"的那个对象，
@@ -20607,12 +20947,13 @@ std::function<void()> openDivineFn;
                             npcLeaderFx->Render(renderer, sx, fxY);
                         }
                     }
-                    // ===== 调试：NPC 动画白色边框（空格开关）=====
+                    // ===== 调试：NPC 动画白色边框（GDXY2_NPCBOX 环境变量）=====
                     //   白框 = 当前帧真实绘制矩形（GetDrawRectAt 和 DrawFrame 同一套锚点算法）
                     //          → 鼠标点选就应该按这个框判命中，头顶点得到、脚尖也点得到
                     //   黄框 = 旧的点选判定（以脚底 sx,sy 为中心 ±半宽/半高）→ 正好比白框整体下移半个身高，
                     //          所以只有下半身点得中，点头顶会落到框外
                     //   品红十字 = 脚底锚点（world*20 - cam）
+                    //   （F12 GM「动画边框」复选框走的是 Was::SetDebugBox，不跟这块重复画）
                     if (g_showNpcBox && npc.sprite) {
                         if (Was* nw = npc.sprite->CurrentWas()) {
                             SDL_Rect box;
@@ -20667,6 +21008,7 @@ std::function<void()> openDivineFn;
                     }
                     if (g_showMaskDebug) {
                         // 红色 = 遮罩矩形边界（含 x/y/w/h），绿色 = 该遮罩的底边线（排序点取 y+h 的位置）
+                        // （GDXY2_MASKBORDER 老接口；F12 GM「遮罩」复选框也并入这个开关）
                         SDL_SetRenderDrawColor(renderer, 255, 0, 0, 255);
                         SDL_RenderDrawRect(renderer, &dst);
                         SDL_SetRenderDrawColor(renderer, 0, 255, 0, 255);
@@ -21125,6 +21467,23 @@ int main(int argc,char* argv[])
 #if !defined(GDXY2_ANDROID)
         const int h264ok = H264_Init("gdxy2.ini");
         Log("[H264] 桥接初始化%s：%s\n", h264ok ? "成功" : "失败",h264ok ? H264_StatusText() : H264_LastError());
+        if (h264ok)
+        {
+            H264_GetDiskUniqueId(g_offlineDiskId, (int)sizeof(g_offlineDiskId));
+            Log("[授权] 本机唯一硬盘标识: %s\n", g_offlineDiskId[0] ? g_offlineDiskId : "(获取失败)");
+            {
+                OfflineAuth::Status oa = OfflineAuth::InitAndLoad(g_offlineDiskId);
+                if (oa.code == OfflineAuth::OK)
+                    Log("[授权] 离线授权文件有效：剩余 %d 天，断网也可使用商城与 F12 GM 面板\n", oa.daysRemaining);
+                else if (oa.hasFile)
+                    Log("[授权] 离线授权文件无效（原因码=%d），按未授权处理\n", oa.code);
+                else
+                    Log("[授权] 未找到离线授权文件 data/offline_auth.dat\n");
+                // 启动时把离线授权状态回报给服务端 GM 窗口（GM 窗口据此显示 已授权 或 硬盘ID|天数）
+                H264_SetOfflineAuthStatus((oa.code == OfflineAuth::OK) ? 1 : 0,
+                                          (oa.code == OfflineAuth::OK) ? oa.daysRemaining : 0);
+            }
+        }
 #endif
         char selfPath[MAX_PATH] = {0};
         if (GetModuleFileNameA(nullptr, selfPath, MAX_PATH) > 0)
@@ -21157,7 +21516,7 @@ int main(int argc,char* argv[])
     IOS_LOG("[boot] SDL_Init 完成 t=%u ms\n", (unsigned)SDL_GetTicks());
     srand((unsigned)(time(nullptr) ^ (long)SDL_GetTicks()));
     SDL_Window* window = SDL_CreateWindow(
-        "Game",
+        "大话西游2",
         SDL_WINDOWPOS_CENTERED,
         SDL_WINDOWPOS_CENTERED,
         640,

@@ -357,8 +357,8 @@ bool SummonWindow::IsInWindow(int mx, int my) const
 
 bool SummonWindow::IsDragArea(int mx, int my) const
 {
-    return IsInWindow(mx, my) && my < windowY + 24 &&
-           !(mx >= windowX + kPanelW - 26 && my < windowY + 24);
+    // 全窗空白可拖（lua 窗口口径）；关闭按钮/召唤列表/按钮自己认领按下
+    return IsInWindow(mx, my);
 }
 
 void SummonWindow::OnMove()
@@ -831,8 +831,20 @@ bool SummonWindow::HandleEvent(const SDL_Event& e)
         int idx = -1;
         if (ListHit(mx, my, &idx))
         {
-            selected_ = idx;
-            LoadSelection();
+            // lua 召唤列表:左键弹起：Shift = 界面层:输入对象(t)，否则才选中这只召唤兽
+            if ((SDL_GetModState() & KMOD_SHIFT) != 0 && idx >= 0 && idx < (int)list_.size())
+            {
+                const SummonStore::Summon& s = list_[idx];
+                const std::string nm = !s.name.empty() ? s.name : s.originName;
+                Log("[SUMMONWIN] Shift+左键 召唤 %s nid=%s → 插入聊天输入框\n",
+                    nm.c_str(), s.nid.c_str());
+                if (OnRequestSummonToChat) OnRequestSummonToChat(s.nid, nm);
+            }
+            else
+            {
+                selected_ = idx;
+                LoadSelection();
+            }
             consumed = true;
         }
         else if (NeidanHit(mx, my, &idx))

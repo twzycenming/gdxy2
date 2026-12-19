@@ -373,13 +373,9 @@ bool SummonItemWindow::IsInWindow(int mx, int my) const
 
 bool SummonItemWindow::IsDragArea(int mx, int my) const
 {
+    // 全窗空白可拖（lua 窗口口径）；格子上不拖窗（格子要拿取），按钮自己认领按下
     if (!IsInWindow(mx, my)) return false;
-    if (SlotAt(mx, my) >= 0) return false;                         // 格子上不拖窗
-    if (mx >= windowX + kPanelW - 26 && my < windowY + 24) return false;
-    const SDL_Rect rel{ windowX + 63, windowY + 265, 86, 24 };
-    const SDL_Rect use{ windowX + 207, windowY + 265, 86, 24 };
-    if (mx >= rel.x && mx < rel.x + rel.w && my >= rel.y && my < rel.y + rel.h) return false;
-    if (mx >= use.x && mx < use.x + use.w && my >= use.y && my < use.y + use.h) return false;
+    if (SlotAt(mx, my) >= 0) return false;
     return true;
 }
 
@@ -588,7 +584,10 @@ bool SummonItemWindow::HandleEvent(const SDL_Event& e)
             consumed = true;
         }
         else if (IsInWindow(mx, my))
+        {
+            if (!consumed) KeepPendingDrag(); // 空白处：这一下照样能拖窗
             consumed = true;
+        }
     }
 
     if (e.type == SDL_MOUSEMOTION)

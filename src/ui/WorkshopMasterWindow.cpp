@@ -405,7 +405,8 @@ bool WorkshopMasterWindow::IsInWindow(int mx, int my) const
 
 bool WorkshopMasterWindow::IsDragArea(int mx, int my) const
 {
-    return IsInWindow(mx, my) && my < windowY + 28;
+    // 全窗空白可拖（lua 窗口口径）
+    return IsInWindow(mx, my);
 }
 
 bool WorkshopMasterWindow::HandleEvent(const SDL_Event& e)

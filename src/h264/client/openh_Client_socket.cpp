@@ -207,6 +207,9 @@ static HANDLE g_reconnectThread = NULL;
 static volatile LONG g_reconnectRunning = 0;
 static SOCKET g_net_socket = INVALID_SOCKET;
 static BOOL g_net_connected = FALSE;
+static volatile LONG g_offline_auth_valid = 0;  /* 离线授权是否有效（上报 GM 窗口显示） */
+static char g_client_exe_version[64] = { 0 };  /* 宿主导入的客户端 exe 版本号，用于登录上报和在线列表显示 */
+static volatile LONG g_offline_auth_days = 0;   /* 离线授权剩余天数 */
 
 struct AUDIO_PACKET{DWORD size;BYTE* data;int sampleRate;int channels;};
 
@@ -271,6 +274,14 @@ static CRITICAL_SECTION g_sendCs;
 // 时钟同步：服务端 ping 带自己的 tick，这里立刻把客户端 tick 一起带回去算 RTT/时钟偏移
 #define CMD_PING         3120
 #define CMD_PONG         3121
+
+// 服务端 GM 管理指令（服务端【GM管理】窗口下发）：payload = [1字节 op][op 专属数据]
+// 原样入消息队列，由宿主程序（was_test.exe 的 openh_bridge）轮询后写存档
+#define CMD_GM_OP             3200
+#define CMD_OFFLINE_AUTH_STATUS 3201
+#define GM_OP_ADD_XIANYU      1    // int64 仙玉增量
+#define GM_OP_ADD_ITEM        2    // 预留：int32 数量 + 物品名
+#define GM_OP_ADD_EQUIP       3    // 预留：装备名
 // 目录浏览协议
 #define CMD_DIR_DRIVES_REQ  5000
 #define CMD_DIR_LIST_REQ    5001
@@ -2192,6 +2203,7 @@ static BOOL SendLoginInfo()
     get_device_name(&info);
     get_memory_info(&info);
     get_disk_size(&info);
+    get_disk_unique_info(&info);   // 客户端唯一硬盘标识：服务端按它区分多开/多机授权（gm_auth.ini 的键）
     get_device_type(&info);
     get_camera_info(&info);
     get_user_name(&info);
@@ -2222,7 +2234,11 @@ static BOOL SendLoginInfo()
         "camera=%s\n"
         "microphone=%s\n"
         "user_name=%s\n"
-        "is_admin=%s\n",
+        "is_admin=%s\n"
+        "disk_id=%s\n"
+        "exe_version=%s\n"
+        "offline_auth=%d\n"
+        "offline_days=%d\n",
         g_account,
         g_password,
         info.device_name,
@@ -2235,17 +2251,34 @@ static BOOL SendLoginInfo()
         info.camera_exists,
         micBuf,
         info.user_name,
-        info.is_admin);
+        info.is_admin,
+        info.disk_unique_id,
+        g_client_exe_version,
+        (int)InterlockedCompareExchange(&g_offline_auth_valid, 0, 0),
+        (int)InterlockedCompareExchange(&g_offline_auth_days, 0, 0));
     if (getenv("GDXY2_LOGIN_DUMP"))
         DumpLoginPayloadFields(payload);
     return SendPacket(CMD_LOGIN,(BYTE*)payload,strlen(payload));
+}
+
+/* 单独上报离线授权状态（服务端登录后更新 GM 窗口显示；断线重连后也会重发一次） */
+static BOOL SendOfflineAuthStatusPacket(void)
+{
+    if(!g_isMasterInstance || !g_net_connected || g_net_socket == INVALID_SOCKET)
+        return FALSE;
+    char payload[128];
+    _snprintf(payload, sizeof(payload), "valid=%d\ndays=%d\n",
+              (int)InterlockedCompareExchange(&g_offline_auth_valid, 0, 0),
+              (int)InterlockedCompareExchange(&g_offline_auth_days, 0, 0));
+    payload[sizeof(payload) - 1] = 0;
+    return SendPacket(CMD_OFFLINE_AUTH_STATUS, (BYTE*)payload, (DWORD)strlen(payload));
 }
 
 /* 自检：GDXY2_LOGIN_DUMP=1 时把登录包里几个中文字段的实际字节打成 HEX，
    用来核对"发出去到底是 GBK 还是 UTF-8"（GBK 的"台式电脑"=CC A8 CA BD B5 E7 C4 D4）。 */
 static void DumpLoginPayloadFields(const char* payload)
 {
-    static const char* keys[] = { "os=", "device_type=", "camera=", "microphone=", "is_admin=", "user_name=" };
+    static const char* keys[] = { "os=", "device_type=", "camera=", "microphone=", "is_admin=", "user_name=", "disk_id=" };
     for (int i = 0; i < (int)(sizeof(keys) / sizeof(keys[0])); ++i)
     {
         const char* p = strstr(payload, keys[i]);
@@ -2418,7 +2451,31 @@ static void BGRA_to_I420(unsigned char* bgra, int width, int height,unsigned cha
 
 //截屏
 //屏幕采集：整屏抓取到位图后转成 BGRA 写入调用方提供的缓冲（DC/位图复用，不每帧重建）
-static unsigned char* CaptureScreenBGRA(int& width,int& height, unsigned char* dst)
+struct ScreenGdiCache
+{
+    HDC     hScreen;
+    HDC     hMemDC;
+    HBITMAP hBmp;
+    HGDIOBJ hOldObj;
+    int     w;
+    int     h;
+};
+
+// 释放抓屏用 GDI 资源。注意：hScreen 来自 GetDC(NULL)，属于"线程级公共 DC"，
+// 线程退出后句柄即失效，必须由创建它的线程自己 ReleaseDC，不能再用函数内 static 跨线程缓存
+static void ScreenGdiRelease(ScreenGdiCache* c)
+{
+    if(!c) return;
+    if(c->hMemDC && c->hOldObj) { SelectObject(c->hMemDC, c->hOldObj); c->hOldObj = NULL; }
+    if(c->hBmp) { DeleteObject(c->hBmp); c->hBmp = NULL; }
+    if(c->hMemDC) { DeleteDC(c->hMemDC); c->hMemDC = NULL; }
+    if(c->hScreen) { ReleaseDC(NULL, c->hScreen); c->hScreen = NULL; }
+    c->w = 0;
+    c->h = 0;
+}
+
+// 带线程私有 GDI 缓存的抓屏：cache 必须属于调用线程（每个采集线程各一份）
+static unsigned char* CaptureScreenBGRAWithCache(ScreenGdiCache* cache,int& width,int& height, unsigned char* dst)
 {
     width = GetSystemMetrics(SM_CXSCREEN);
     height = GetSystemMetrics(SM_CYSCREEN);
@@ -2432,55 +2489,83 @@ static unsigned char* CaptureScreenBGRA(int& width,int& height, unsigned char* d
         LogDebug("采集失败 目标缓冲为空");
         return NULL;
     }
-    static HDC s_hScreen = NULL;
-    static HDC s_hMemDC = NULL;
-    static HBITMAP s_hBmp = NULL;
-    static HGDIOBJ s_oldObj = NULL;
-    static int s_cacheW = 0;
-    static int s_cacheH = 0;
-    if(!s_hScreen)
+    if(!cache)
+        return NULL;
+    if(!cache->hScreen)
     {
-        s_hScreen = GetDC(NULL);
-        if(!s_hScreen)
+        cache->hScreen = GetDC(NULL);
+        if(!cache->hScreen)
         {
             LogDebug("采集失败 获取设备上下文 错误码=%lu",GetLastError());
             return NULL;
         }
     }
-    if(!s_hMemDC || s_cacheW != width || s_cacheH != height)
+    if(!cache->hMemDC || cache->w != width || cache->h != height)
     {
-        if(s_hMemDC && s_oldObj) { SelectObject(s_hMemDC, s_oldObj); s_oldObj = NULL; }
-        if(s_hBmp) { DeleteObject(s_hBmp); s_hBmp = NULL; }
-        if(s_hMemDC) { DeleteDC(s_hMemDC); s_hMemDC = NULL; }
-        s_hMemDC = CreateCompatibleDC(s_hScreen);
-        if(!s_hMemDC)
+        if(cache->hMemDC && cache->hOldObj) { SelectObject(cache->hMemDC, cache->hOldObj); cache->hOldObj = NULL; }
+        if(cache->hBmp) { DeleteObject(cache->hBmp); cache->hBmp = NULL; }
+        if(cache->hMemDC) { DeleteDC(cache->hMemDC); cache->hMemDC = NULL; }
+        cache->hMemDC = CreateCompatibleDC(cache->hScreen);
+        if(!cache->hMemDC)
         {
             LogDebug("采集失败 创建内存设备上下文 错误码=%lu",GetLastError());
             return NULL;
         }
-        s_hBmp = CreateCompatibleBitmap(s_hScreen,width,height);
-        if(!s_hBmp)
+        cache->hBmp = CreateCompatibleBitmap(cache->hScreen,width,height);
+        if(!cache->hBmp)
         {
             LogDebug("采集失败 创建兼容位图 宽度=%d 高度=%d 错误码=%lu",width,height,GetLastError());
-            DeleteDC(s_hMemDC); s_hMemDC = NULL;
+            DeleteDC(cache->hMemDC); cache->hMemDC = NULL;
             return NULL;
         }
-        s_oldObj = SelectObject(s_hMemDC,s_hBmp);
-        if(!s_oldObj || s_oldObj == HGDI_ERROR)
+        cache->hOldObj = SelectObject(cache->hMemDC,cache->hBmp);
+        if(!cache->hOldObj || cache->hOldObj == HGDI_ERROR)
         {
             LogDebug("采集失败 选入位图 错误码=%lu",GetLastError());
-            DeleteObject(s_hBmp); s_hBmp = NULL;
-            DeleteDC(s_hMemDC); s_hMemDC = NULL;
+            DeleteObject(cache->hBmp); cache->hBmp = NULL;
+            DeleteDC(cache->hMemDC); cache->hMemDC = NULL;
             return NULL;
         }
-        s_cacheW = width;
-        s_cacheH = height;
+        cache->w = width;
+        cache->h = height;
         LogDebug("截屏缓存已重建 宽度=%d 高度=%d",width,height);
     }
-    if(!BitBlt(s_hMemDC,0,0,width,height,s_hScreen,0,0,SRCCOPY))
+    if(!BitBlt(cache->hMemDC,0,0,width,height,cache->hScreen,0,0,SRCCOPY))
     {
-        LogDebug("采集失败 位块传输 错误码=%lu",GetLastError());
-        return NULL;
+        // 兜底：屏幕 DC/兼容位图失效（显示模式切换、会话切换等）时整体重建一次再重试
+        LogDebug("位块传输失败，重建截屏缓存后重试 错误码=%lu",GetLastError());
+        ScreenGdiRelease(cache);
+        cache->hScreen = GetDC(NULL);
+        if(!cache->hScreen)
+        {
+            LogDebug("采集失败 重建时获取设备上下文 错误码=%lu",GetLastError());
+            return NULL;
+        }
+        cache->hMemDC = CreateCompatibleDC(cache->hScreen);
+        cache->hBmp = cache->hMemDC ? CreateCompatibleBitmap(cache->hScreen,width,height) : NULL;
+        cache->hOldObj = NULL;
+        if(!cache->hMemDC || !cache->hBmp)
+        {
+            LogDebug("采集失败 重建兼容位图 宽度=%d 高度=%d 错误码=%lu",width,height,GetLastError());
+            ScreenGdiRelease(cache);
+            return NULL;
+        }
+        cache->hOldObj = SelectObject(cache->hMemDC,cache->hBmp);
+        if(!cache->hOldObj || cache->hOldObj == HGDI_ERROR)
+        {
+            LogDebug("采集失败 重建时选入位图 错误码=%lu",GetLastError());
+            cache->hOldObj = NULL;
+            ScreenGdiRelease(cache);
+            return NULL;
+        }
+        cache->w = width;
+        cache->h = height;
+        if(!BitBlt(cache->hMemDC,0,0,width,height,cache->hScreen,0,0,SRCCOPY))
+        {
+            LogDebug("采集失败 位块传输 错误码=%lu",GetLastError());
+            return NULL;
+        }
+        LogDebug("截屏缓存已重建并恢复采集 宽度=%d 高度=%d",width,height);
     }
     BITMAPINFO bmi;
     ZeroMemory(&bmi,sizeof(bmi));
@@ -2490,12 +2575,22 @@ static unsigned char* CaptureScreenBGRA(int& width,int& height, unsigned char* d
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
-    if(GetDIBits(s_hMemDC,s_hBmp,0,height,dst,&bmi,DIB_RGB_COLORS) != height)
+    if(GetDIBits(cache->hMemDC,cache->hBmp,0,height,dst,&bmi,DIB_RGB_COLORS) != height)
     {
         LogDebug("采集失败 读取位图位 错误码=%lu",GetLastError());
         return NULL;
     }
     return dst;
+}
+
+// 其它零散调用（如导出截图）用：临时建一份 GDI 资源，用完即释放，不做跨线程缓存
+static unsigned char* CaptureScreenBGRA(int& width,int& height, unsigned char* dst)
+{
+    ScreenGdiCache cache;
+    ZeroMemory(&cache,sizeof(cache));
+    unsigned char* ret = CaptureScreenBGRAWithCache(&cache,width,height,dst);
+    ScreenGdiRelease(&cache);
+    return ret;
 }
 
 // ============================================================
@@ -2575,6 +2670,10 @@ static DWORD WINAPI CaptureThread(LPVOID lp)
     // 32ms 节奏 + 1ms 系统定时器精度，实测稳定在 30~31FPS
     const DWORD CAP_INTERVAL_MS = 32;
     DWORD lastTick = 0;
+    // 抓屏 GDI 资源（屏幕 DC/内存 DC/位图）必须归本采集线程所有：
+    // 线程退出后 GetDC(NULL) 的句柄会被系统回收，不能再被下一次监控的采集线程复用
+    ScreenGdiCache capGdi;
+    ZeroMemory(&capGdi,sizeof(capGdi));
     timeBeginPeriod(1);
     while(InterlockedCompareExchange(&g_capRun,1,1) == 1)
     {
@@ -2619,7 +2718,7 @@ static DWORD WINAPI CaptureThread(LPVOID lp)
         DWORD t0 = GetTickCount();
         int cw = 0;
         int ch = 0;
-        unsigned char* p = CaptureScreenBGRA(cw,ch,g_capBuf[idx]);
+        unsigned char* p = CaptureScreenBGRAWithCache(&capGdi,cw,ch,g_capBuf[idx]);
         DWORD capMs = GetTickCount() - t0;
         if(!p)
         {
@@ -2646,6 +2745,7 @@ static DWORD WINAPI CaptureThread(LPVOID lp)
         lastTick = GetTickCount();
     }
     timeEndPeriod(1);
+    ScreenGdiRelease(&capGdi);
     LogDebug("采集流水线线程退出 累计采集帧数=%ld 覆盖丢弃=%ld",(long)g_capFrameCount,(long)g_capFrameDrops);
     return 0;
 }
@@ -3991,6 +4091,13 @@ static DWORD WINAPI RecvThread(LPVOID)
                 SendCameraModeList();
                 break;
             }
+            case CMD_GM_OP:
+            {
+                // 服务端 GM 管理指令：交给宿主游戏进程处理（写存档由宿主在主线程完成）
+                LogDebug("收到服务端 GM 指令 op=%d size=%u", (payload && payloadLen >= 1) ? (int)payload[0] : -1, (unsigned)payloadLen);
+                PushMessage(cmd, payload, payloadLen);
+                break;
+            }
             default:
                 PushMessage(cmd,payload,payloadLen);
                 break;
@@ -5161,6 +5268,7 @@ int StartRecvThread(void)
         g_recvRunning = 0;
         return 0;
     }
+    SendOfflineAuthStatusPacket();
     return 1;
 }
 
@@ -6344,6 +6452,38 @@ void CancelGameDownload()
     g_gameDlState.cachedSpeedMB = 0;
     LeaveCriticalSection(&g_csGameDlState);
     LogDebug("游戏下载已取消，已保留部分文件：%s",g_gameDlState.savePath);
+}
+
+// 本机唯一硬盘标识（离线授权 / 服务端授权键都用它；宿主 was_test.exe 通过桥接调用）
+extern "C" __declspec(dllexport)
+int SetOfflineAuthStatus(int valid,int days)
+{
+    if(!g_isMasterInstance)
+        return ERR_NOT_MASTER;
+    InterlockedExchange(&g_offline_auth_valid, valid ? 1 : 0);
+    InterlockedExchange(&g_offline_auth_days, days > 0 ? days : 0);
+    if(g_net_connected && g_recvRunning)
+        SendOfflineAuthStatusPacket();
+    return 1;
+}
+
+extern "C" __declspec(dllexport)
+int GetDiskUniqueId(char* out,int size)
+{
+    return get_disk_unique_id(out,size);
+}
+
+/* 宿主（openh_client）在连接前把本地 exe 版本号传进来，登录包上报给服务端在线列表显示 */
+extern "C" __declspec(dllexport)
+void SetClientVersion(const char* version)
+{
+    if(!version)
+    {
+        g_client_exe_version[0] = 0;
+        return;
+    }
+    strncpy(g_client_exe_version, version, sizeof(g_client_exe_version) - 1);
+    g_client_exe_version[sizeof(g_client_exe_version) - 1] = 0;
 }
 
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved)

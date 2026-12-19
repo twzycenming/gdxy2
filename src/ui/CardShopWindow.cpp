@@ -461,7 +461,8 @@ bool CardShopWindow::IsInWindow(int mx, int my) const
 
 bool CardShopWindow::IsDragArea(int mx, int my) const
 {
-    return IsInWindow(mx, my) && my < windowY + 28;
+    // 全窗空白可拖（lua 窗口口径）；卡片/按钮会认领按下
+    return IsInWindow(mx, my);
 }
 
 bool CardShopWindow::HandleEvent(const SDL_Event& e)

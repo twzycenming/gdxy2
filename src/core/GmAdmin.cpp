@@ -13,6 +13,7 @@
 #include "utils.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <ctime>
 #include <string>
 #include <utility>
@@ -383,6 +384,25 @@ bool SetXianYu(RoleInfo& role, long long value, std::string* err)
         return false;
     }
     Log("[GM] 设置仙玉 uid=%lld → %lld\n", uid, value);
+    return true;
+}
+
+bool AddXianYu(RoleInfo& role, long long delta, std::string* err)
+{
+    if (err) err->clear();
+    if (!role.HasData()) { if (err) *err = "角色数据为空"; return false; }
+    const long long uid = role.DBNum("uid");
+    if (uid <= 0) { if (err) *err = "账户 uid 无效"; return false; }
+    if (delta <= 0) { if (err) *err = "仙玉增量必须大于 0"; return false; }
+    const long long cur = ItemStore::GetXianYu(uid);
+    long long next = cur + delta;
+    if (next < cur) next = LLONG_MAX;   // 溢出保护
+    if (!ItemStore::SetXianYu(uid, next))
+    {
+        if (err) *err = ItemStore::LastError();
+        return false;
+    }
+    Log("[GM] 增加仙玉 uid=%lld +%lld：%lld → %lld\n", uid, delta, cur, next);
     return true;
 }
 

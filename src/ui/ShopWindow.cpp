@@ -351,13 +351,8 @@ bool ShopWindow::IsInWindow(int mx, int my) const
 
 bool ShopWindow::IsDragArea(int mx, int my) const
 {
-    // 标题带（顶部 30px）可拖，标签/按钮区不拖
-    if (!IsInWindow(mx, my)) return false;
-    if (my >= windowY + 30) return false;
-    if (closeWas_.GetWidth() > 0 &&
-        mx >= windowX + kPanelW - 25 && mx < windowX + kPanelW + 5)
-        return false;
-    return true;
+    // 全窗空白可拖（lua 窗口口径）；标签/商品格/按钮会认领按下
+    return IsInWindow(mx, my);
 }
 
 bool ShopWindow::HandleEvent(const SDL_Event& e)
@@ -408,7 +403,11 @@ bool ShopWindow::HandleEvent(const SDL_Event& e)
         for (auto& b : pageBtns_) if (b) hit |= b->HandleEventAt(e, mx, my);
         if (closeBtn_) hit |= closeBtn_->HandleEventAt(e, mx, my);
 
-        if (e.type == SDL_MOUSEBUTTONDOWN && IsInWindow(mx, my)) consumed = true;
+        if (e.type == SDL_MOUSEBUTTONDOWN && IsInWindow(mx, my))
+        {
+            if (!hit) KeepPendingDrag();      // 空白处：这一下照样能拖窗
+            consumed = true;
+        }
         return consumed || hit;
     }
 

@@ -240,7 +240,8 @@ bool TradeWindow::IsInWindow(int mx, int my) const
 
 bool TradeWindow::IsDragArea(int mx, int my) const
 {
-    return IsInWindow(mx, my) && my < windowY + 24;
+    // 全窗空白可拖（lua 窗口口径）；格子/银两输入框/按钮会认领按下
+    return IsInWindow(mx, my);
 }
 
 void TradeWindow::OnMove()

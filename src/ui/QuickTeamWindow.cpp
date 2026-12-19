@@ -187,5 +187,6 @@ bool QuickTeamWindow::IsInWindow(int mx, int my) const
 
 bool QuickTeamWindow::IsDragArea(int mx, int my) const
 {
-    return IsInWindow(mx, my) && my < windowY + 28;
+    // 全窗空白可拖（lua 窗口口径）
+    return IsInWindow(mx, my);
 }

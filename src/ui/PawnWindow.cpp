@@ -374,7 +374,8 @@ bool PawnWindow::IsInWindow(int mx, int my) const
 
 bool PawnWindow::IsDragArea(int mx, int my) const
 {
-    return IsInWindow(mx, my) && my < windowY + 28;
+    // 全窗空白可拖（lua 窗口口径）；格子/按钮会认领按下
+    return IsInWindow(mx, my);
 }
 
 bool PawnWindow::HandleEvent(const SDL_Event& e)

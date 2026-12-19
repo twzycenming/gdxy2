@@ -372,8 +372,8 @@ bool SkillWindow::IsInWindow(int mx, int my) const
 
 bool SkillWindow::IsDragArea(int mx, int my) const
 {
-    // 顶部标题条可拖；列表/说明区域不抢点击
-    return IsInWindow(mx, my) && my < windowY + 60;
+    // 全窗空白可拖（lua 窗口口径）；法术行/按钮会认领按下
+    return IsInWindow(mx, my);
 }
 
 void SkillWindow::OnMove()

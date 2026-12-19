@@ -65,6 +65,8 @@ public:
     std::function<void(const std::string& nid)> OnOpenSkill;
     std::function<void(const std::string& nid)> OnOpenResist;
     std::function<void(const std::string& nid, int index)> OnOpenNeidan;   // lua 窗口层:打开内丹栏(携带者, i)
+    // lua 召唤列表:左键弹起（Shift）= 界面层:输入对象(t) → 把 [召唤兽名] 插入聊天输入框
+    std::function<void(const std::string& nid, const std::string& name)> OnRequestSummonToChat;
     std::function<void()> OnOpenItem;
     std::function<void()> OnOpenRefine;
 

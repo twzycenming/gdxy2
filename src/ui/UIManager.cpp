@@ -96,11 +96,25 @@ bool UIManager::HandleEvent(const SDL_Event& e)
             mouseCapture_ = nullptr;
 
         const bool consumed = target->HandleEvent(e);
+        // 全窗拖动（lua 口径）：这一下左键按下已经被窗口里的控件认领（按钮/格子/输入框/
+        //   列表行/滑块…）→ 把窗口的"待命挪窗"撤掉，别让拖控件把窗口带走。
+        //   窗口自己用 KeepPendingDrag() 声明过"只是吃空白挡地图"的，不会被撤销。
+        if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT && consumed)
+            target->CancelPendingDrag();
         if (!consumed && std::getenv("GDXY2_UITEST"))
             Log("[UI] 点击由最上层窗口独占（窗内无控件认领，已拦截）(%d,%d)\n", mx, my);
         if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT)
             BringToFront(target);
         return true;
+    }
+
+    // ★ 正在拖窗的窗口优先吃鼠标移动：指针可能已经拖到别的窗口上面，
+    //   不能让上层窗口的悬停把这次移动截走，否则窗口拖到一半就卡住。
+    if (e.type == SDL_MOUSEMOTION && mouseCapture_ && mouseCapture_->IsOpen() &&
+        mouseCapture_->IsDragging())
+    {
+        if (mouseCapture_->HandleEvent(e))
+            return true;
     }
 
     // 其余事件（移动/滚轮…）照旧从上往下广播，保证悬停高亮/滚轮能正常清状态

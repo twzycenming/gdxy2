@@ -18,6 +18,7 @@
 #include "core/Xunfang.hpp"
 #include "core/Digong.hpp"
 #include "core/Datu.hpp"
+#include "core/IslandFind.hpp"
 #include "core/Disha.hpp"
 #include "core/FieldEvent.hpp"
 #include "core/Shimen.hpp"
@@ -1004,6 +1005,95 @@ void RefreshDatuNpc(NpcSpawnCtx& c)
         if (n.type == NpcType::Player) { simPlayer = &n; break; }
     Log("[DATU] 逃犯 %s 生成 图%d (%d,%d) 顶部格(%d,%d) 外形%d\n",
         sp.name.c_str(), curMap, gx, luaY, gx, topY, Datu::kShape);
+}
+
+
+// ---- 海岛寻人（lua 东海渔村\渔村村长.lua 菜单1 → task\海岛寻人.lua）----
+//   目标 NPC 只生成在任务记下的地图（1213 珊瑚海岛）的随机可走格；
+//   点中它直接完成任务并对话（不进战斗），30 分钟到期任务作废。
+void RefreshIslandNpc(NpcSpawnCtx& c)
+{
+    auto& map        = c.map;
+    auto& roleId     = c.roleId;
+    auto& npcList    = c.npcList;
+    auto& simPlayer  = c.simPlayer;
+    auto& questWindow    = c.questWindow;
+    auto& currentMapFile = c.currentMapFile;
+    if (!map || roleId <= 0) return;
+    const std::string qName = IslandFind::kQuestName;
+
+    auto relink = [&]() {
+        simPlayer = nullptr;
+        for (auto& n : npcList)
+            if (n.type == NpcType::Player) { simPlayer = &n; break; }
+    };
+    auto dropNpc = [&]() {
+        bool changed = false;
+        for (auto it = npcList.begin(); it != npcList.end(); )
+        {
+            if (it->questNpc == qName) { it = npcList.erase(it); changed = true; }
+            else ++it;
+        }
+        if (changed) relink();
+    };
+
+    if (!QuestStore::HasQuest(roleId, qName)) { dropNpc(); return; }
+
+    IslandFind::Spawn sp;
+    if (!IslandFind::Load(roleId, &sp))
+    {
+        // 旧存档里已经接了任务但缺 MonsterInfo：按 lua 生成怪物 补一份
+        if (!IslandFind::EnsureSpawn(roleId, &sp))
+        {
+            dropNpc();
+            return;
+        }
+        Log("[ISLAND] 海岛寻人 缺任务NPC信息，补生成 %s 外形%d 位置=%s\n",
+            sp.name.c_str(), sp.shape, sp.loc.c_str());
+    }
+
+    const long long now = (long long)time(nullptr);
+    if (sp.expireAt > 0 && now >= sp.expireAt)
+    {
+        Log("[ISLAND] 海岛寻人 30 分钟到期，按 lua 超时作废并撤 NPC\n");
+        IslandFind::Cancel(roleId);
+        dropNpc();
+        if (questWindow.IsOpen()) questWindow.LoadFromDb(roleId);
+        return;
+    }
+
+    bool exists = false;
+    for (auto& n : npcList)
+        if (n.questNpc == qName) { exists = true; break; }
+    if (exists) return;
+
+    const int curMap = MapIdFromPath(currentMapFile);
+    if (sp.mapId != curMap) return;     // 只生成在任务记下的地图（1213），走到该图再补
+
+    const int cellCols = map->width / 20;
+    const int cellRows = map->height / 20;
+    const int topY = cellRows - sp.gy;  // sp.gy 是 lua 底边坐标，worldY 用顶部原点
+    if (sp.gx <= 0 || sp.gx >= cellCols || topY <= 0 || topY >= cellRows)
+    {
+        Log("[ISLAND] 任务坐标 (%d,%d) 越界，暂不生成 NPC\n", sp.gx, sp.gy);
+        return;
+    }
+
+    NpcInfo npc;
+    npc.id        = sp.shape;
+    npc.name      = sp.name;
+    npc.script    = IslandFind::kScript;
+    npc.type      = NpcType::Static;
+    npc.avatarId  = sp.shape;
+    npc.questNpc  = qName;
+    npc.worldX    = (float)sp.gx;
+    npc.worldY    = (float)topY;
+    npc.homeX = npc.spawnX = npc.worldX * 20.0f;
+    npc.homeY = npc.spawnY = npc.worldY * 20.0f;
+    npcList.push_back(std::move(npc));
+    relink();
+    Log("[ISLAND] 任务NPC %s 生成 图%d (%d,%d) 顶部格(%d,%d) 外形%d\n",
+        sp.name.c_str(), curMap, sp.gx, sp.gy, sp.gx, topY, sp.shape);
 }
 
 

@@ -177,12 +177,8 @@ bool ResistWindow::IsInWindow(int mx, int my) const
 
 bool ResistWindow::IsDragArea(int mx, int my) const
 {
-    // 标题条（第一组 0..24）当拖动条；右侧 60px 是 刷新/关闭 按钮，别抢
-    if (!IsInWindow(mx, my) || my >= windowY + kHeaderH)
-        return false;
-    if (mx >= windowX + panelW_ - 60)
-        return false;
-    return true;
+    // 全窗空白可拖（lua 窗口口径）；刷新/关闭按钮会认领按下
+    return IsInWindow(mx, my);
 }
 
 bool ResistWindow::HandleEvent(const SDL_Event& e)

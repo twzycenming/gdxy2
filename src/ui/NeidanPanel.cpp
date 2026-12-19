@@ -200,7 +200,8 @@ bool NeidanPanel::IsInWindow(int mx, int my) const
 
 bool NeidanPanel::IsDragArea(int mx, int my) const
 {
-    return IsInWindow(mx, my) && my < windowY + 24;
+    // 全窗空白可拖（lua 窗口口径）
+    return IsInWindow(mx, my);
 }
 
 void NeidanPanel::OnMove()
@@ -423,7 +424,10 @@ bool NeidanPanel::HandleEvent(const SDL_Event& e)
 
     if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT &&
         IsInWindow(mx, my))
+    {
+        if (!consumed) KeepPendingDrag();     // 空白处：这一下照样能拖窗
         consumed = true;
+    }
 
     if (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONUP)
         Layout();

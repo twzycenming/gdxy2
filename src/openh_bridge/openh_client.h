@@ -22,6 +22,7 @@
 #include "openh_api.h"
 
 #include <windows.h>
+#include <deque>
 #include <string>
 
 namespace openh {
@@ -43,6 +44,23 @@ enum ExeUpdateState
     EXE_UPD_DOWNLOADING = 2,
     EXE_UPD_READY       = 3,
     EXE_UPD_FAILED      = 4
+};
+
+/* 服务端 GM 管理指令操作码（与 服务端 CMD_GM_OP 的 payload[0] 一致） */
+enum GmOp
+{
+    GM_OP_ADD_XIANYU = 1,   /* value = int64 仙玉增量 */
+    GM_OP_ADD_ITEM   = 2,   /* 预留：value = 数量, text = 物品名 */
+    GM_OP_ADD_EQUIP  = 3,   /* 预留：text = 装备名 */
+    GM_OP_SET_AUTH   = 4,   /* value = int32 授权位：1=已授权 0=未授权 */
+    GM_OP_SET_OFFLINE_AUTH = 5 /* text = 离线授权码：客户端验签后写入 data/offline_auth.dat */
+};
+
+struct GmCommand
+{
+    int       op;
+    long long value;
+    char      text[1024];
 };
 
 struct BridgeConfig
@@ -111,6 +129,9 @@ public:
     bool CheckDllUpdate();         /* 让 DLL 去查服务端 DLL 版本 */
     bool ApplyDllUpdateNow();      /* 用已落盘的 openh_update.dll 热替换当前 DLL */
 
+    /* ---- ④ 服务端 GM 管理指令（由游戏主线程每帧轮询）---- */
+    bool PollGmCommand(GmCommand* out);   /* 取一条待处理指令；没有返回 false */
+
     /* ---- 预留：其它 DLL 接口 ---- */
     const OpenhApi* api() const;
     Status GetStatus() const;      /* 线程安全快照，给 UI / 日志用 */
@@ -162,6 +183,8 @@ private:
 
     bool            m_exeVerified;          /* 下载文件已通过身份校验 */
     bool            m_exeVerifyDone;        /* 已校验过（避免每秒重复扫描几 MB 的 exe） */
+
+    std::deque<GmCommand> m_gmQueue;        /* 后台线程收、主线程取（m_sec 保护） */
 };
 
 } /* namespace openh */

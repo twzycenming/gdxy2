@@ -26,7 +26,7 @@
 #include "net/net_update.h"
 
 // 编译期注入的版本串（Android.mk 里 -DGDXY2_APP_VERSION=\"1.0.0\"）。
-// 服务端 apk_version.txt 的内容跟它比，不一样就下新包。
+// 服务端 server.ini [Version] ApkVersion 通过协议下发，跟它比不一样就下新包。
 #ifndef GDXY2_APP_VERSION
 #define GDXY2_APP_VERSION "1.0.0"
 #endif
@@ -76,11 +76,16 @@ namespace {
 // ---------------------------------------------------------------------------
 const unsigned char kSealKey = 0x5B;
 
+// 更新服务地址
+// 正式服：106.53.119.88｜端口 9527（XOR 0x5B 编码，解码后为 106.53.119.88）
 const unsigned char kEncHost[]    = { 0x6A, 0x6B, 0x6D, 0x75, 0x6E, 0x68, 0x75, 0x6A, 0x6A, 0x62, 0x75, 0x63, 0x63, 0x00 };
-const unsigned char kEncPort[]    = { 0x6C, 0x7E };   // 小端 0x2537
-const unsigned char kEncAccount[] = { 0x21, 0x33, 0x3A, 0x35, 0x3C, 0x28, 0x3A, 0x35, 0x00 };
-const unsigned char kEncPassword[]= { 0x6A, 0x69, 0x68, 0x6F, 0x6E, 0x6D, 0x00 };
-const unsigned char kEncYzm[]     = { 0x38, 0x3E, 0x35, 0x21, 0x2E, 0x34, 0x36, 0x32, 0x35, 0x3C, 0x1B, 0x69, 0x6B, 0x69, 0x6D, 0x00 };
+// 本地联调备用（保留）：127.0.0.1，配合 adb reverse tcp:9527 tcp:9527 使用；
+// 切回本地测试时注释上面的正式服这一行，启用下面这行即可：
+// const unsigned char kEncHost[] = { 0x6A, 0x69, 0x6C, 0x75, 0x6B, 0x75, 0x6B, 0x75, 0x6A, 0x00 };   // XOR 0x5B 解码 = 127.0.0.1
+const unsigned char kEncPort[]    = { 0x6C, 0x7E };   // XOR 0x5B 后小端为 0x2537 = 9527
+const unsigned char kEncAccount[] = { 0x21, 0x33, 0x3A, 0x35, 0x3C, 0x28, 0x3A, 0x35, 0x00 };   // zhangsan
+const unsigned char kEncPassword[]= { 0x6A, 0x69, 0x68, 0x6F, 0x6E, 0x6D, 0x00 };   // 123456
+const unsigned char kEncYzm[]     = { 0x38, 0x3E, 0x35, 0x21, 0x2E, 0x34, 0x36, 0x32, 0x35, 0x3C, 0x1B, 0x69, 0x6B, 0x69, 0x6D, 0x00 };   // cenzuoming@2026
 
 template <size_t N>
 std::string Unseal(const unsigned char (&enc)[N])
@@ -109,9 +114,7 @@ std::string PropStr(const char* name)
 const char* const kManifestName = "res_manifest.txt";
 const char* const kVersionName  = "assets_res_ver.txt";
 
-// 代码（apk）更新：服务端放 apk_version.txt + gdxy2_lean.apk
-//   apk_version.txt 的内容就是版本串，和本进程的 GDXY2_APP_VERSION 不一样就下新包。
-const char* const kApkVerName  = "apk_version.txt";
+// 代码（apk）更新：服务端只放 gdxy2_lean.apk，版本号由协议从 server.ini [Version] ApkVersion 查询
 const char* const kApkFileName = "gdxy2_lean.apk";
 const char* const kApkDoneName = "apk_done.txt";   // 记下已经下好并拉起过安装的版本，别每次启动都弹
 
@@ -121,6 +124,8 @@ const uint16_t CMD_AUTH_OK       = 1004;
 const uint16_t CMD_LOGIN         = 1006;
 const uint16_t CMD_GET_MODE      = 1001;
 const uint16_t CMD_MODE_RESULT   = 1002;
+const uint16_t CMD_GET_APK_VERSION  = 1018;
+const uint16_t CMD_APK_VERSION_DATA = 1019;
 const uint16_t CMD_HEARTBEAT     = 2001;
 const uint16_t CMD_HEARTBEAT_ACK = 2005;
 const uint16_t CMD_DL_REQ        = 8100;
@@ -454,12 +459,14 @@ public:
                  "cpu=mobile\n"
                  "memory=mobile\n"
                  "disk_size=mobile\n"
-                 "device_type=手机\n"
+                 // 服务端是 GBK/ANSI 界面，device_type 必须按 GBK 发送，不能直接发 UTF-8 的“手机”
+                 "device_type=\312\326\273\372\n"
                  "camera=none\n"
                  "microphone=none\n"
                  "user_name=player\n"
-                 "is_admin=no\n",
-                 account.c_str(), password.c_str());
+                 "is_admin=no\n"
+                 "exe_version=%s\n",
+                 account.c_str(), password.c_str(), AppVersion());
         if (!SendPkt(fd_, CMD_LOGIN, info, (uint32_t)strlen(info))) return false;
 
         // 1001 要一次模式：服务端处理 8100 之前按正常时序走一遍更稳
@@ -472,7 +479,42 @@ public:
             }
         }
         lastRecv_ = NowMs();
+        lastSend_ = lastRecv_;
         return true;
+    }
+
+    // 更新检查/下载结束后，保持登录连接在线，让服务端“在线客户端列表”持续显示安卓端。
+    // 每 30 秒发一次心跳，并消费服务端心跳 ACK 等通知包；服务端断开时自动退出。
+    void KeepAlive()
+    {
+        while (!g_stop.load() && fd_ >= 0)
+        {
+            Pump();
+            fd_set rset;
+            FD_ZERO(&rset);
+            FD_SET(fd_, &rset);
+            struct timeval tv;
+            tv.tv_sec = 1;
+            tv.tv_usec = 0;
+            int r = ::select(fd_ + 1, &rset, nullptr, nullptr, &tv);
+            if (r < 0)
+            {
+                if (errno == EINTR) continue;
+                Close();
+                break;
+            }
+            if (r > 0 && FD_ISSET(fd_, &rset))
+            {
+                uint16_t cmd = 0;
+                if (!RecvPkt(fd_, &cmd, &buf_, 3000))
+                {
+                    Close();
+                    break;
+                }
+                lastRecv_ = NowMs();
+                HandleControl(cmd);
+            }
+        }
     }
 
     void Close()
@@ -867,28 +909,46 @@ void ResourcePhase(Session& s, const std::string& root)
 }
 
 // ---------------------------------------------------------------------------
-//  代码阶段：服务器上有 apk_version.txt 且版本和本进程不一致，就下 lean 包并拉起安装器。
+//  代码阶段：向服务端查询 server.ini [Version] ApkVersion，版本与本进程不一致就下 lean 包并拉起安装器。
 //  lean 包 14 MB 左右、不含素材，覆盖安装不会动私有目录里那 2 GB 资源；
-//  装完版本号就变了，下次启动 apk_version.txt 和本进程一致，不再触发。
+//  装完版本号就变了，下次启动服务端下发的版本和本进程一致，不再触发。
 // ---------------------------------------------------------------------------
 void ApkPhase(Session& s, const std::string& root)
 {
-    const std::string verTmp = root + "/_apkver.txt";
-    ::remove(verTmp.c_str());
-
-    Entry ve;
-    ve.remote = kApkVerName;
-    uint64_t dummy = 0;
-    if (DownloadOne(s, ve, verTmp, &dummy, 0) != DL_OK)
+    // 通过协议查询服务端配置的安卓版本号，不再下载 apk_version.txt 文件
+    if (!SendPkt(s.fd(), CMD_GET_APK_VERSION, nullptr, 0))
     {
-        UPD_LOG("服务器没有 %s，跳过代码更新", kApkVerName);
+        UPD_LOG("发送安卓版本查询失败，跳过代码更新");
         return;
     }
-
     std::string ver;
-    if (!ReadWholeFile(verTmp, ver)) return;
+    for (int i = 0; i < 8; ++i)
+    {
+        uint16_t cmd = 0;
+        if (!RecvPkt(s.fd(), &cmd, &s.buf(), 6000))
+        {
+            UPD_LOG("查询服务端安卓版本超时，跳过代码更新");
+            return;
+        }
+        s.Touch();
+        if (s.HandleControl(cmd)) continue;
+        if (cmd != CMD_APK_VERSION_DATA) continue;
+        if (!s.buf().empty())
+        {
+            size_t n = s.buf().size();
+            if (const void* z = memchr(s.buf().data(), 0, n))
+                n = (size_t)((const unsigned char*)z - s.buf().data());
+            ver.assign((const char*)s.buf().data(), n);
+        }
+        break;
+    }
     ver = TrimStr(ver);
-    if (ver.empty()) return;
+    if (ver.empty())
+    {
+        UPD_LOG("服务端未配置安卓版本号，跳过代码更新");
+        return;
+    }
+    uint64_t dummy = 0;
 
     const char* cur = AppVersion();
     if (ver == cur)
@@ -1062,6 +1122,10 @@ void RunUpdate()
 
     // 资源处理完接着看代码版本，复用同一条连接，不重新握手
     if (s.Alive()) ApkPhase(s, root);
+    if (g_stop.load()) return;
+
+    // 更新流程结束后保持连接在线（服务端在线客户端列表可看到安卓端）
+    if (s.Alive()) s.KeepAlive();
 }
 
 void* ThreadMain(void*)

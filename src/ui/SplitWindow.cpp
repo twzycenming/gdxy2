@@ -51,7 +51,7 @@ bool SplitWindow::Init(SDL_Renderer* r, int screenW, int screenH)
     if (!ReadLooseRes(bgRel, bytes))
     {
         bgRel = "gires4/经典红木/元件按钮/透明框_2.tcp";
-        Log("[SPLIT] ui/cf.png 缺失，背景改用 %s（九宫拉伸到 281x403）\n", bgRel);
+        Log("[SPLIT] ui/cf.png 缺失，背景改用 %s（九宫拉伸到 281x70）\n", bgRel);
         ReadLooseRes(bgRel, bytes);
     }
     if (!bytes.empty())
@@ -202,9 +202,8 @@ bool SplitWindow::IsInWindow(int mx, int my) const
 
 bool SplitWindow::IsDragArea(int mx, int my) const
 {
-    // 只有顶部标题区可拖，别把输入框/按钮拖走
-    return IsInWindow(mx, my) && my < windowY + 36 &&
-           !(mx >= windowX + 21 && mx < windowX + 81);
+    // 模态窗：全窗空白可拖；输入框/按钮自己认领按下
+    return IsInWindow(mx, my);
 }
 
 bool SplitWindow::HandleEvent(const SDL_Event& e)

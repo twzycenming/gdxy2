@@ -11,10 +11,13 @@
 
 # ---- 素材 / 构建目录（体积） ----
 /assets/
+/Server/
 /build/
 /build_rel/
 /build_android/
 /build_ios/
+/build64_rel/
+/build_dbg/
 /ios/build-ios/
 /ios/ipa/
 /ios/_ipa/
@@ -42,6 +45,11 @@ debug.txt
 debug.txt.raw
 *.log
 gdxy2_unsigned.ipa
+
+# ---- 本地脚本 / 批处理（只在本机跑，不参与 iOS Actions 编译，不入库） ----
+*.ps1
+*.bat
+*.cmd
 
 # ---- 系统 / 编辑器 ----
 .vs/

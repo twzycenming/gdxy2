@@ -314,11 +314,16 @@ void GameUI::LoadChannelSprites()
         return;
     }
 
-    // 弹出列表底（lua 频道控件 取拉伸精灵_宽高('gires/main/border.tcp', 40, 115)）
-    if (ReadLooseResFile("gires/main/border.tcp", bytes))
-        channelMenuBg_.LoadFromMemory(renderer, bytes.data(), bytes.size());
-    else
-        Log("[CHANNEL] 列表底图缺失: gires/main/border.tcp（用纯色兜底）\n");
+    // 弹出列表底（lua 频道控件 40x115；边框素材 border.tcp 交给公共 DropDownMenu 加载，
+    //   与系统设置的分辨率下拉框共用同一份素材/配色/行命中实现）
+    channelDrop_.Init(renderer, "gires/main/border.tcp");
+    channelDrop_.SetStyle(DropDownMenu::Style{ 12, false, true, true, 0 });
+    {
+        std::vector<std::string> items;
+        for (int i = 0; i < CHANNEL_COUNT; ++i) items.emplace_back(ChatChannel::Name(i));
+        channelDrop_.SetItems(std::move(items));
+    }
+    channelDrop_.SetSelected(ChatBox::Get().Channel());
 
     channelReady_ = true;
     channelSpriteIdx_ = -1;
@@ -410,6 +415,7 @@ void GameUI::LayoutChannelButton()
 void GameUI::LayoutChannelMenu()
 {
     // lua 频道控件：40x115，置坐标(x + 3, y - 频道控件.高度 - 5)
+    //   6 行 * 18 = 108 + 上边距 5 + 下边距 2 = 115（DropDownMenu 内部同一口径）
     channelMenu_.w = 40;
     channelMenu_.h = 115;
     const SDL_Rect& b = channelbt.GetRect();
@@ -417,51 +423,23 @@ void GameUI::LayoutChannelMenu()
     channelMenu_.y = b.y - channelMenu_.h - 5;
     if (channelMenu_.x < 0) channelMenu_.x = 0;
     if (channelMenu_.y < 2) channelMenu_.y = 2;
+    channelDrop_.SetPopupRect(channelMenu_, 18, 5, 2);
 }
 
 int GameUI::ChannelRowAt(int mx, int my) const
 {
     if (!channelMenuOpen_) return -1;
-    for (int i = 0; i < CHANNEL_COUNT; ++i)
-    {
-        // lua 列表 (5,5,40,170) 行间距 3：6 行塞进 115 高 → 行高 18，首行 y=5
-        SDL_Rect row = { channelMenu_.x + 2, channelMenu_.y + 5 + i * 18,
-                         channelMenu_.w - 4, 18 };
-        if (mx >= row.x && mx < row.x + row.w && my >= row.y && my < row.y + row.h)
-            return i;
-    }
-    return -1;
+    // 行矩形：弹窗内 (2, 5 + i*18, 36, 18)，由公共 DropDownMenu 统一算
+    return channelDrop_.RowAt(mx, my);
 }
 
 void GameUI::DrawChannelMenu()
 {
     if (!channelReady_ || !channelMenuOpen_) return;
-    const SDL_Rect& m = channelMenu_;
-
-    // border.tcp 本身只有一圈边框、中间是透明的，直接九宫拉伸会让底下的聊天文字透上来，
-    // 读不清列表项 → 先垫一层和聊天面板同色系的黑底（同 ChatBox 的频道菜单 205）
-    UiDraw::Fill(renderer, m.x, m.y, m.w, m.h, 0, 0, 0, 205);
-
-    const WasFrame* bg = channelMenuBg_.GetFrame(0);
-    if (bg && bg->tex)
-        UiDraw::NineSlice(renderer, bg->tex, bg->width, bg->height,
-                          m.x, m.y, m.w, m.h, 8);
-
-    TextStyle st;
-    st.size = 12;
-    st.bold = false;
-    st.align = TextAlign::Center;
-    st.shadow = true;
-    for (int i = 0; i < CHANNEL_COUNT; ++i)
-    {
-        SDL_Rect row = { m.x + 2, m.y + 5 + i * 18, m.w - 4, 18 };
-        if (i == channelMenuHover_)
-            UiDraw::Fill(renderer, row.x, row.y, row.w, row.h, 73, 133, 133, 255);
-        st.color = (i == ChatBox::Get().Channel())
-                 ? SDL_Color{ 255, 235, 170, 255 }
-                 : SDL_Color{ 255, 255, 255, 255 };
-        TextRender::Get().DrawIn(ChatChannel::Name(i), row, st);
-    }
+    // 公共下拉框：黑底 205 + border.tcp 九宫 + 悬停青 (73,133,133) + 选中字淡金
+    channelDrop_.SetSelected(ChatBox::Get().Channel());
+    channelDrop_.SetHover(channelMenuHover_);
+    channelDrop_.RenderPopup(renderer);
 }
 
 void GameUI::PickChannel(int idx)
@@ -469,6 +447,8 @@ void GameUI::PickChannel(int idx)
     if (idx < 0 || idx >= CHANNEL_COUNT) return;
     ChatBox::Get().SetChannel(idx);
     SyncChannelButton();
+    channelDrop_.SetSelected(idx);
+    channelDrop_.SetHover(-1);
     channelMenuOpen_ = false;
     channelMenuHover_ = -1;
     Log("[CHANNEL] 选中频道 → %s（频道ID %d）\n", ChatChannel::Name(idx), idx + 1);

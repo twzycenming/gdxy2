@@ -2,6 +2,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <winreg.h>
+#include <winioctl.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -150,6 +151,116 @@ void get_disk_size(SystemInfo* info)
 }
 
 //=========================================================
+// 唯一硬盘标识
+//   优先物理磁盘 0 的硬件序列号（STORAGE_DEVICE_DESCRIPTOR.SerialNumberOffset）；
+//   拿不到（权限不足/虚拟盘/驱动不支持）时回退系统盘卷序列号。
+//   清洗成只含 A-Z 0-9 - _ 的 ASCII，避免 INI 键名/登录报文被特殊字符破坏。
+//=========================================================
+static void NormalizeDiskId(const char* raw, char* out, int outSize)
+{
+    if (!out || outSize <= 0) return;
+    int n = 0;
+    for (const unsigned char* p = (const unsigned char*)(raw ? raw : ""); p && *p && n < outSize - 1; ++p)
+    {
+        char c = (char)*p;
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')
+            out[n++] = c;
+    }
+    out[n] = '\0';
+}
+
+static BOOL DiskIdLooksValid(const char* s)
+{
+    if (!s || !s[0]) return FALSE;
+    int meaningful = 0;
+    for (const char* p = s; *p; ++p)
+    {
+        if (*p >= 'A' && *p <= 'Z') return TRUE;
+        if (*p >= '1' && *p <= '9') { meaningful++; }
+    }
+    // 纯数字全 0 / 太短（如 "0"）视为无效占位
+    return meaningful >= 3;
+}
+
+int get_disk_unique_id(char* out, int outSize)
+{
+    if (!out || outSize <= 1) return 0;
+    out[0] = '\0';
+
+    char raw[256] = { 0 };
+    char norm[256] = { 0 };
+
+    // 1) 物理磁盘 0 硬件序列号
+    HANDLE h = CreateFileA("\\\\.\\PhysicalDrive0", 0,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_EXISTING, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        BYTE buf[1024];
+        memset(buf, 0, sizeof(buf));
+        STORAGE_PROPERTY_QUERY q;
+        memset(&q, 0, sizeof(q));
+        q.PropertyId = StorageDeviceProperty;
+        q.QueryType  = PropertyStandardQuery;
+        DWORD got = 0;
+        if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof(q),
+                            buf, sizeof(buf), &got, NULL) &&
+            got >= sizeof(STORAGE_DEVICE_DESCRIPTOR))
+        {
+            STORAGE_DEVICE_DESCRIPTOR* desc = (STORAGE_DEVICE_DESCRIPTOR*)buf;
+            if (desc->SerialNumberOffset > 0 && desc->SerialNumberOffset < got)
+            {
+                const char* serial = (const char*)(buf + desc->SerialNumberOffset);
+                size_t maxLen = got - desc->SerialNumberOffset;
+                size_t n = 0;
+                while (n < maxLen && n < sizeof(raw) - 1 && serial[n] != '\0')
+                {
+                    raw[n] = serial[n];
+                    ++n;
+                }
+                raw[n] = '\0';
+            }
+        }
+        CloseHandle(h);
+    }
+
+    NormalizeDiskId(raw, norm, sizeof(norm));
+    if (DiskIdLooksValid(norm))
+    {
+        _snprintf(out, outSize, "DISK-%s", norm);
+        out[outSize - 1] = '\0';
+        return (int)strlen(out);
+    }
+
+    // 2) 回退：系统盘卷序列号（GetVolumeInformationA 不要求管理员权限）
+    char sysDir[MAX_PATH] = { 0 };
+    if (GetSystemDirectoryA(sysDir, sizeof(sysDir)) > 3 && sysDir[1] == ':')
+    {
+        char root[4] = { sysDir[0], ':', '\\', '\0' };
+        DWORD volSerial = 0;
+        if (GetVolumeInformationA(root, NULL, 0, &volSerial, NULL, NULL, NULL, 0))
+        {
+            _snprintf(raw, sizeof(raw), "%08X", (unsigned)volSerial);
+            NormalizeDiskId(raw, norm, sizeof(norm));
+            if (DiskIdLooksValid(norm))
+            {
+                _snprintf(out, outSize, "VOL-%s", norm);
+                out[outSize - 1] = '\0';
+                return (int)strlen(out);
+            }
+        }
+    }
+    return 0;
+}
+
+void get_disk_unique_info(SystemInfo* info)
+{
+    if (!info) return;
+    get_disk_unique_id(info->disk_unique_id, (int)sizeof(info->disk_unique_id));
+}
+
+//=========================================================
 // 台式机 / 笔记本
 //=========================================================
 void get_device_type(SystemInfo* info)
@@ -277,6 +388,7 @@ int get_system_info(SystemInfo* info)
     get_cpu_info(info);
     get_os_info(info);
     get_disk_size(info);
+    get_disk_unique_info(info);
     get_device_type(info);
     get_camera_info(info);
     get_user_name(info);

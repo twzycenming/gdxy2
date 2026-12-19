@@ -2,6 +2,7 @@
 
 #include "ui/UiDraw.h"
 #include "ui/TextRender.h"
+#include "ui/WasButton.h"
 #include "core/DatabaseInit.hpp"
 #include "core/RoleGrowth.hpp"
 #include "audio/bgm_player.h"
@@ -85,7 +86,7 @@ const int kResolutionW[kResCount] = { 640, 800, 1024, 1024, 1366 };
 const int kResolutionH[kResCount] = { 480, 600, 600,  768,  768 };
 const char* kResolutionText[kResCount] = { "640x480", "800x600", "1024x600", "1024x768", "1366x768" };
 // 下拉框（收起状态那条）相对系统窗左上角；弹出列表从它上沿往上长（向下会超出面板 394 下沿）
-const int kResBoxX = 92, kResBoxY = 349, kResBoxW = 170, kResBoxH = 26, kResRowH = 24;
+const int kResBoxX = 92, kResBoxY = 349, kResBoxW = 128, kResBoxH = 26, kResRowH = 24;
 
 } // namespace
 
@@ -95,6 +96,8 @@ SystemWindow::~SystemWindow()
 {
     checks_.clear();
     closeBtn_.reset();
+    quitBtn_.reset();
+    quitWas_.Destroy();
     panelWas_.Destroy();
     knobWas_.Destroy();
 }
@@ -113,6 +116,33 @@ bool SystemWindow::Init(SDL_Renderer* r, RoleInfo* role, int screenW, int screen
     buf.clear();
     if (ReadLooseRes("gires/0x94BCD6F0.tcp", buf))
         knobWas_.LoadFromMemory(r, buf.data(), buf.size());
+
+    // 退出游戏按钮：改用人物属性窗「技能查看」同款红木中按钮素材
+    //   gires4/经典红木/元件按钮/按钮.tcp（85x24，3 帧：常态/按下/经过）
+    buf.clear();
+    quitWas_.Destroy();
+    if (ReadLooseRes("gires4/经典红木/元件按钮/按钮.tcp", buf))
+        quitWas_.LoadFromMemory(r, buf.data(), buf.size());
+    quitBtn_.reset();
+    if (quitWas_.GetWidth() > 0)
+    {
+        quitBtn_ = std::make_unique<WasButton>();
+        if (!quitBtn_->InitFromSprite(r, &quitWas_))
+            quitBtn_.reset();
+    }
+    if (!quitBtn_)
+    {
+        quitBtn_ = std::make_unique<WasButton>();
+        if (!quitBtn_->Init(r, ResDataPathGbk("gires4/经典红木/元件按钮/按钮.tcp").c_str()))
+            quitBtn_.reset();
+    }
+    if (quitBtn_)
+    {
+        quitBtn_->OnClick = [this]() {
+            Log("[SYS] 退出游戏按钮 点击 → 保存存档后退出\n");
+            if (onQuit_) onQuit_();      // RunGame 注入：RoleSaveData + running=false
+        };
+    }
 
     // 关闭按钮：gires4/经典红木/窗口底图/关闭按钮.tcp（23x23，3 帧）
     closeBtn_.reset(new MultiSelectButton());
@@ -156,6 +186,16 @@ bool SystemWindow::Init(SDL_Renderer* r, RoleInfo* role, int screenW, int screen
     if (!launcherCheck_->Init(r, MultiSelectButton::Style::Checkbox, "ui/duoxuank.tcp"))
         return false;
     launcherCheck_->OnToggle = [this](bool on) { OnToggleLauncher(on); };
+
+    // 分辨率下拉：公共 DropDownMenu（与主界面左下角频道下拉同一份 border.tcp/配色）
+    resDrop_.Init(r, "gires/main/border.tcp");
+    resDrop_.SetStyle(DropDownMenu::Style{ 14, true, true, false, 12 });
+    {
+        std::vector<std::string> items;
+        for (int i = 0; i < kResCount; ++i) items.emplace_back(kResolutionText[i]);
+        resDrop_.SetItems(std::move(items));
+    }
+    resDrop_.SetSelected(resIndex_);
 
     const WasFrame* f0 = panelWas_.GetFrame(0);
     windowX = (screenW > 0 && f0) ? (screenW - f0->width) / 2 : 0;
@@ -207,6 +247,7 @@ void SystemWindow::SyncResolutionFromSize(int w, int h)
         }
     }
     resIndex_ = best;
+    resDrop_.SetSelected(resIndex_);
 }
 
 void SystemWindow::SelectResolution(int idx, bool apply)
@@ -216,6 +257,7 @@ void SystemWindow::SelectResolution(int idx, bool apply)
     resIndex_ = idx;
     resOpen_  = false;
     resArm_   = -1;
+    resDrop_.SetSelected(resIndex_);
 
     if (!apply) return;
     if (!window_)
@@ -258,28 +300,32 @@ void SystemWindow::LayoutResolution()
     if (ui::IsMobileUI())
     {
         resBox_ = SDL_Rect{ 0, 0, 0, 0 };      // w=0 → 不画也不可点
+        resDrop_.SetPopupRect(SDL_Rect{ 0, 0, 0, 0 }, kResRowH, 0, 1);
         resOpen_ = false;
         return;
     }
     resBox_ = SDL_Rect{ windowX + kResBoxX, windowY + kResBoxY, kResBoxW, kResBoxH };
+    // 弹出列表从触发框上沿往上弹（面板下沿只有 394，向下会被截断）
+    const SDL_Rect popup{ resBox_.x, resBox_.y - kResCount * kResRowH,
+                          resBox_.w, kResCount * kResRowH };
+    resDrop_.SetPopupRect(popup, kResRowH, 0, 1);
+    resDrop_.SetSelected(resIndex_);
 }
 
 SDL_Rect SystemWindow::ResPopupRect() const
 {
-    // 面板只有 394 高，框本身就在 y=349~375，向下弹会截断 → 一律往上弹
-    return SDL_Rect{ resBox_.x, resBox_.y - kResCount * kResRowH, resBox_.w, kResCount * kResRowH };
+    return resDrop_.PopupRect();
 }
 
 int SystemWindow::ResItemAt(int mx, int my) const
 {
     if (!resOpen_ || resBox_.w <= 0) return -1;
-    const SDL_Rect p = ResPopupRect();
-    if (mx < p.x || mx >= p.x + p.w || my < p.y || my >= p.y + p.h) return -1;
-    const int i = (my - p.y) / kResRowH;
-    return (i >= 0 && i < kResCount) ? i : -1;
+    return resDrop_.RowAt(mx, my);
 }
 
 // 画「分辨率」标题 + 收起态长条 + （展开时）向上的选项列表
+//   长条框和弹出列表统一用公共下拉框素材（gires/main/border.tcp 九宫 + 黑底），
+//   与主界面左下角频道下拉框同源。
 void SystemWindow::RenderResolutionDrop()
 {
     if (resBox_.w <= 0) return;
@@ -291,16 +337,10 @@ void SystemWindow::RenderResolutionDrop()
     head.color  = SDL_Color{ 187, 165, 75, 255 };
     TextRender::Get().Draw("分辨率", windowX + 30, windowY + 356, head);
 
-    // ---- 收起态长条：当前分辨率 + 右侧下三角 ----
+    // ---- 收起态长条：公共下拉框外框 + 当前分辨率 + 右侧下三角 ----
     const SDL_Rect b = resBox_;
     const bool hov = resBoxHover_ || resOpen_;
-    UiDraw::Fill(r_, b.x, b.y, b.w, b.h, hov ? 96 : 60, hov ? 66 : 44, hov ? 36 : 26, 235);
-
-    const Uint8 er = hov ? 226 : 150, eg = hov ? 196 : 128, eb = hov ? 96 : 62;
-    UiDraw::Fill(r_, b.x, b.y, b.w, 1, er, eg, eb, 255);
-    UiDraw::Fill(r_, b.x, b.y + b.h - 1, b.w, 1, er, eg, eb, 255);
-    UiDraw::Fill(r_, b.x, b.y, 1, b.h, er, eg, eb, 255);
-    UiDraw::Fill(r_, b.x + b.w - 1, b.y, 1, b.h, er, eg, eb, 255);
+    resDrop_.RenderFrame(r_, b, hov);
 
     TextStyle lab;
     lab.size   = 14;
@@ -317,33 +357,10 @@ void SystemWindow::RenderResolutionDrop()
 
     if (!resOpen_) return;
 
-    // ---- 展开的列表：从长条上沿往上弹（面板下沿只有 394，向下会被截断）----
-    const SDL_Rect p = ResPopupRect();
-    UiDraw::Fill(r_, p.x + 3, p.y + 3, p.w, p.h, 0, 0, 0, 110);      // 投影
-    UiDraw::Fill(r_, p.x, p.y, p.w, p.h, 34, 26, 18, 246);
-
-    for (int i = 0; i < kResCount; ++i)
-    {
-        const SDL_Rect row{ p.x, p.y + i * kResRowH, p.w, kResRowH };
-        if (i == resHover_) UiDraw::Fill(r_, row.x + 1, row.y, row.w - 2, row.h - 1, 104, 72, 34, 255);
-
-        TextStyle it = lab;
-        if (i == resIndex_) { it.bold = true; it.color = SDL_Color{ 255, 240, 170, 255 }; }
-        TextRender::Get().Draw(kResolutionText[i], row.x + 12, row.y + 4, it);
-
-        // 已选那一项右侧画个对勾（两笔小方块拼的，不依赖字体里有没有 √）
-        if (i == resIndex_)
-        {
-            const int x = row.x + row.w - 26, y = row.y + 11;
-            for (int k = 0; k < 4; ++k)  UiDraw::Fill(r_, x + k,     y + k, 2, 2, 255, 226, 130, 255);
-            for (int k = 0; k < 8; ++k)  UiDraw::Fill(r_, x + 3 + k, y + 4 - k, 2, 2, 255, 226, 130, 255);
-        }
-    }
-
-    UiDraw::Fill(r_, p.x, p.y, p.w, 1, er, eg, eb, 255);
-    UiDraw::Fill(r_, p.x, p.y + p.h - 1, p.w, 1, er, eg, eb, 255);
-    UiDraw::Fill(r_, p.x, p.y, 1, p.h, er, eg, eb, 255);
-    UiDraw::Fill(r_, p.x + p.w - 1, p.y, 1, p.h, er, eg, eb, 255);
+    // ---- 展开的列表：公共下拉框（border.tcp + 黑底 + 悬停青 + 选中淡金）----
+    resDrop_.SetSelected(resIndex_);
+    resDrop_.SetHover(resHover_);
+    resDrop_.RenderPopup(r_);
 }
 
 // 下拉框的鼠标处理：必须在「其它控件」之前调用 —— 列表展开时它盖在开关上面
@@ -430,21 +447,23 @@ void SystemWindow::LayoutMobile()
 
 void SystemWindow::LayoutQuit()
 {
-    // 移动端：挪到「分辨率」那一行的右边（与边距调节同一排，右侧留 26px）。
+    // 与人物属性窗「技能查看」按钮同尺寸：86x24（素材 85x24）
     if (ui::IsMobileUI())
     {
-        quitRect_.x = windowX + kPanelW - 26 - 156;
-        quitRect_.y = windowY + 350;
-        quitRect_.w = 156;
-        quitRect_.h = 26;
-        return;
+        // 移动端：仍在「分辨率」那一行的右边（原按钮区域 259..415 x 350..376 的中心）
+        quitRect_.x = windowX + 294;
+        quitRect_.y = windowY + 351;
     }
-    // PC：右列 y=316 这排原界面空着（左列同排是「接受组队」复选框，标签到 x≈223），
-    //   面板右缘 441 再留 23px 边距，够放一个 156x26 的按钮。
-    quitRect_.x = windowX + 262;
-    quitRect_.y = windowY + 312;
-    quitRect_.w = 156;
-    quitRect_.h = 26;
+    else
+    {
+        // PC：移到「分辨率」那一行、缩小后的下拉框右侧，垂直与 26px 高的下拉框居中对齐
+        quitRect_.x = windowX + kResBoxX + kResBoxW + 14;
+        quitRect_.y = windowY + kResBoxY + (kResBoxH - 24) / 2;
+    }
+    quitRect_.w = 86;
+    quitRect_.h = 24;
+    if (quitBtn_)
+        quitBtn_->SetBounds(quitRect_.x, quitRect_.y, quitRect_.w, quitRect_.h);
 }
 
 bool SystemWindow::IsInWindow(int mx, int my) const
@@ -455,8 +474,9 @@ bool SystemWindow::IsInWindow(int mx, int my) const
 
 bool SystemWindow::IsDragArea(int mx, int my) const
 {
-    // 顶部 24px 空白带可拖动（对齐 BagWindow 的口径，避免点控件时把窗口拖着走）
-    return IsInWindow(mx, my) && my < windowY + 24;
+    // 全窗空白可拖（lua 窗口口径）：复选框/下拉/音量滑块/退出按钮都会认领按下，
+    //   所以滑块那一片不会被窗口拖走。
+    return IsInWindow(mx, my);
 }
 
 void SystemWindow::OnMove()
@@ -611,29 +631,17 @@ void SystemWindow::Render()
     //   移动端整行不显示（改窗口尺寸对手机没意义，那一行改成 边距调节 / 退出游戏 两个按钮）
     if (!ui::IsMobileUI()) RenderResolutionDrop();
 
-    // ---- 退出游戏按钮（本工程新增；背景图这块是空白，底/边框/文字自己画）----
-    if (quitRect_.w > 0 && onQuit_)
+    // ---- 退出游戏按钮（素材与人物属性窗「技能查看」一致：红木中按钮 85x24 三帧）----
+    if (quitBtn_ && onQuit_)
     {
-        const bool hov = quitHover_;
-        UiDraw::Fill(r_, quitRect_.x, quitRect_.y, quitRect_.w, quitRect_.h,
-                     hov ? 104 : 64, hov ? 46 : 28, hov ? 24 : 16, 235);
-
-        const Uint8 er = hov ? 226 : 150;
-        const Uint8 eg = hov ? 196 : 128;
-        const Uint8 eb = hov ? 96  : 62;
-        UiDraw::Fill(r_, quitRect_.x, quitRect_.y, quitRect_.w, 1, er, eg, eb, 255);
-        UiDraw::Fill(r_, quitRect_.x, quitRect_.y + quitRect_.h - 1, quitRect_.w, 1, er, eg, eb, 255);
-        UiDraw::Fill(r_, quitRect_.x, quitRect_.y, 1, quitRect_.h, er, eg, eb, 255);
-        UiDraw::Fill(r_, quitRect_.x + quitRect_.w - 1, quitRect_.y, 1, quitRect_.h, er, eg, eb, 255);
-
+        quitBtn_->Render();
         TextStyle qt;
-        qt.size   = 14;
+        qt.size   = 15;
         qt.bold   = true;
         qt.align  = TextAlign::Center;
-        qt.shadow = true;
-        qt.color  = hov ? SDL_Color{ 255, 246, 205, 255 } : SDL_Color{ 240, 224, 170, 255 };
-        const SDL_Rect qbox{ quitRect_.x, quitRect_.y, quitRect_.w, quitRect_.h };
-        TextRender::Get().DrawIn("退出游戏", qbox, qt);
+        qt.color  = SDL_Color{ 187, 165, 75, 255 };   // 对齐属性窗按钮文字色
+        qt.shadow = false;
+        TextRender::Get().DrawIn("退出游戏", quitBtn_->GetRect(), qt);
     }
 
     // ---- 移动端「边距调节」按钮（只有注入回调 = 移动端才画）----
@@ -692,31 +700,10 @@ bool SystemWindow::HandleEvent(const SDL_Event& e)
     if (launcherCheck_) consumed |= launcherCheck_->HandleEventAt(e, mx, my);
 
     // ---- 退出游戏按钮（必须放在下面「窗口内空白左键吃掉」之前）----
-    if (quitRect_.w > 0 && onQuit_)
+    //   WasButton 自己维护 常态/悬停/按下 三帧（1:1 对齐属性窗「技能查看」按钮的交互）
+    if (quitBtn_ && onQuit_)
     {
-        const bool inQuit = mx >= quitRect_.x && mx < quitRect_.x + quitRect_.w &&
-                            my >= quitRect_.y && my < quitRect_.y + quitRect_.h;
-        if (e.type == SDL_MOUSEMOTION)
-        {
-            quitHover_ = inQuit;
-        }
-        else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT && inQuit)
-        {
-            quitArmed_ = true;
-            consumed = true;
-        }
-        else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT)
-        {
-            const bool fire = quitArmed_ && inQuit;
-            quitArmed_ = false;
-            if (inQuit) consumed = true;
-            if (fire)
-            {
-                Log("[SYS] 退出游戏按钮 点击 → 保存存档后退出\n");
-                onQuit_();          // RunGame 注入：RoleSaveData + running=false
-                return true;
-            }
-        }
+        consumed |= quitBtn_->HandleEventAt(e, mx, my);
     }
 
     // ---- 移动端「边距调节」按钮（放在「窗口内空白左键吃掉」之前）----
@@ -760,6 +747,7 @@ bool SystemWindow::HandleEvent(const SDL_Event& e)
         }
         else if (IsInWindow(mx, my))
         {
+            if (!consumed) KeepPendingDrag();   // 空白处：这一下照样能拖窗（滑块那一片前面已吃掉，不会拖）
             consumed = true;      // 窗口内空白左键吃掉，别落到地图
         }
     }

@@ -8,6 +8,9 @@ static bool IsDigitChar(const std::string& c) {
     return c.size() == 1 && c[0] >= '0' && c[0] <= '9';
 }
 
+// 全局唯一持焦输入框：任一 TextBox 置聚焦时自动把旧的失焦
+static TextBox* sActiveFocus = nullptr;
+
 // ---------------- 构造/析构 ----------------
 TextBox::TextBox(TTF_Font* font, const SDL_Color& color, int width, int height, int caretWidth)
     : font_(font), color_(color)
@@ -30,6 +33,7 @@ TextBox::TextBox(TTF_Font* font, const SDL_Color& color, int width, int height, 
 }
 
 TextBox::~TextBox() {
+    if (sActiveFocus == this) sActiveFocus = nullptr;
 #if defined(GDXY2_ANDROID)
     // 输入框没了就把软键盘收起来，避免残留在别的界面上
     if (focused_) SDL_StopTextInput();
@@ -199,6 +203,7 @@ void TextBox::RebuildText() {
 
     caretVisible_ = true;
     blinkTimer_ = 0;
+    blinkLastTick_ = SDL_GetTicks();
 }
 
     // ---- 新增：数字模式 ----
@@ -310,22 +315,21 @@ void TextBox::ApplySuggestion(int idx) {
 // ---------------- 焦点 ----------------
 // 没有焦点时不处理键盘输入，避免多个输入框同时"吃"同一次按键
 void TextBox::SetFocused(bool on) {
-    if (focused_ == on) return;
-    focused_ = on;
-    if (!on) {
-        showSuggestions_ = false;
-        suggestions_.clear();
-        suggestionIndex_ = -1;
-        selecting_ = false;
-        selAnchor_ = selFocus_ = -1;
-        caretVisible_ = false;
-#if defined(GDXY2_ANDROID)
-        // 失焦就收起软键盘，别让它挡住创建角色页的按钮
-        SDL_StopTextInput();
-#endif
-    } else {
+    if (on) {
+        // 全局单焦点：先让之前持焦点的框（例如主界面聊天输入框）失焦。
+        // 必须放在 focused_ 同值 early-return 之前：有的框构造默认 focused_=true，
+        // 打开时第一次 SetFocused(true) 也要把主输入框的焦点抢过来。
+        if (sActiveFocus && sActiveFocus != this)
+            sActiveFocus->SetFocused(false);
+        if (focused_) {
+            sActiveFocus = this;
+            return;
+        }
+        focused_ = true;
+        sActiveFocus = this;
         caretVisible_ = true;
         blinkTimer_ = 0.0f;
+        blinkLastTick_ = SDL_GetTicks();
 #if defined(GDXY2_ANDROID)
         // 安卓：SDLK_* 按键根本不会有（没有实体键盘），文字全靠 SDL_TEXTINPUT，
         // 而 SDL_TEXTINPUT 必须 SDL_StartTextInput() 打开、同时它也是唯一会去
@@ -335,7 +339,26 @@ void TextBox::SetFocused(bool on) {
         SDL_Rect r = bounds_;
         SDL_SetTextInputRect(&r);      // 让输入法知道输入框在哪（避免候选窗盖住它）
 #endif
+        return;
     }
+
+    if (sActiveFocus == this) sActiveFocus = nullptr;
+    if (!focused_) return;
+    focused_ = false;
+    showSuggestions_ = false;
+    suggestions_.clear();
+    suggestionIndex_ = -1;
+    selecting_ = false;
+    selAnchor_ = selFocus_ = -1;
+    caretVisible_ = false;
+#if defined(GDXY2_ANDROID)
+    // 失焦就收起软键盘，别让它挡住创建角色页的按钮
+    SDL_StopTextInput();
+#endif
+}
+
+void TextBox::ClearActiveFocus() {
+    if (sActiveFocus) sActiveFocus->SetFocused(false);
 }
 
 bool TextBox::HandleEvent(const SDL_Event& e) {
@@ -551,7 +574,10 @@ bool TextBox::HandleEvent(const SDL_Event& e) {
         if (k == SDLK_HOME) { selAnchor_ = selFocus_ = -1; SetCaret(0, false); return true; }
         if (k == SDLK_END)  { selAnchor_ = selFocus_ = -1; SetCaret((int)chars_.size(), false); return true; }
 
-        break;
+        // 输入框持有焦点时，所有按键都算被输入框吃掉：
+        // 普通字母键（如 a/b/g/v/f…）虽然这里不处理文字（文字走 SDL_TEXTINPUT），
+        // 也绝不能继续冒泡到主循环当全局调试快捷键。
+        return true;
     }
 
     // ---------------- 鼠标按下：命中框内则定位光标 / 开始选择 ----------------
@@ -659,6 +685,7 @@ void TextBox::SetCaret(int pos, bool keepSel) {
     caretX_ = MeasureRange(0, caretPos_);
     caretVisible_ = true;
     blinkTimer_ = 0;
+    blinkLastTick_ = SDL_GetTicks();
 }
 
 void TextBox::NormalizeSelection() {
@@ -682,13 +709,29 @@ void TextBox::GetSelRange(int& a, int& b) const {
     if (b < a) b = a;
 }
 // ---------------- 每帧 ----------------
-void TextBox::Update(float dt) {
-    if (!focused_) { caretVisible_ = false; return; }   // 没焦点光标就不闪
-    blinkTimer_ += dt;
-    if (blinkTimer_ >= blinkInterval_) {
-        blinkTimer_ = 0.0f;
+// 按真实时间推进光标闪烁：原来只靠 Update(dt) 调用方驱动，窗口里的输入框
+// （召唤兽/宠物/给予/交易/帮派/GM 等）的 Update() 没喂 TextBox，光标就一直亮着不闪。
+// 改为 Draw() 和 Update() 都可调用，用真实时钟计算且幂等，所有输入框都能正常闪烁。
+void TextBox::AdvanceBlink() {
+    if (!focused_) { caretVisible_ = false; blinkLastTick_ = 0; return; }
+
+    const Uint32 now = SDL_GetTicks();
+    if (blinkLastTick_ == 0) { blinkLastTick_ = now; return; }
+
+    Uint32 elapsedMs = now - blinkLastTick_;
+    blinkLastTick_ = now;
+    if (elapsedMs > 500) elapsedMs = 500;   // 卡顿/切后台回来时不连续追帧快闪
+
+    blinkTimer_ += (float)elapsedMs / 1000.0f;
+    while (blinkTimer_ >= blinkInterval_) {
+        blinkTimer_ -= blinkInterval_;
         caretVisible_ = !caretVisible_;
     }
+}
+
+void TextBox::Update(float dt) {
+    (void)dt;   // 闪烁统一按真实时钟，不受调用方是否每帧喂 dt 影响
+    AdvanceBlink();
 }
 
 void TextBox::DrawSuggestions(SDL_Renderer* r, int x, int y) {
@@ -734,6 +777,8 @@ void TextBox::Draw(SDL_Renderer* r, int x, int y) {
     // 记录位置（同时保证 HandleEvent 用到的 bounds_ 有效）
     bounds_.x = x;
     bounds_.y = y;
+
+    AdvanceBlink();   // 即使窗口没调用 TextBox::Update，也在绘制前推进光标闪烁
 
     // 超出框宽的内容一律裁掉，绝不画到框外
     SDL_Rect clip = { x, y, bounds_.w, bounds_.h };

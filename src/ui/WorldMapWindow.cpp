@@ -322,5 +322,6 @@ bool WorldMapWindow::IsInWindow(int mx, int my) const
 
 bool WorldMapWindow::IsDragArea(int mx, int my) const
 {
-    return IsInWindow(mx, my) && my < windowY + 25;
+    // 全窗空白可拖（lua 窗口口径）；地图上的地点点击自己认领按下
+    return IsInWindow(mx, my);
 }

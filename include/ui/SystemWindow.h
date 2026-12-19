@@ -29,8 +29,10 @@
 #include "UIWindow.h"
 #include "Was.h"
 #include "MultiSelectButton.h"
+#include "DropDown.h"
 
 struct RoleInfo;
+class WasButton;
 
 class SystemWindow : public UIWindow
 {
@@ -131,6 +133,8 @@ private:
 
     Was panelWas_;
     Was knobWas_;
+    Was quitWas_;                         // 退出游戏按钮素材：gires4/经典红木/元件按钮/按钮.tcp（85x24，3帧）
+    std::unique_ptr<WasButton> quitBtn_;  // 「退出游戏」按钮（与人物属性窗「技能查看」同一素材）
 
     std::unique_ptr<MultiSelectButton> closeBtn_;
     std::vector<std::unique_ptr<MultiSelectButton>> checks_;   // 顺序同 lua 表
@@ -143,7 +147,9 @@ private:
 
     // 分辨率下拉框（背景图底部空白区，自带标签由本窗画）
     //   resBox_ = 收起状态下那个显示当前分辨率的长条；展开的列表从它上面往上弹。
+    //   列表素材/配色/行命中统一走公共 DropDownMenu（和主界面左下角频道下拉同一份 border.tcp）
     SDL_Rect resBox_{ 0, 0, 0, 0 };
+    DropDownMenu resDrop_;
     bool     resOpen_    = false;     // 列表是否展开
     bool     resForceOpen_ = false;   // 仅自检用：GDXY2_SYSDROP 打开后保持展开
     int      resArm_     = -1;        // 在某一项上按下（抬起还在同一项才真正选）
@@ -157,11 +163,9 @@ private:
     int  sliderValue_ = 127;          // 0..127
     bool sliderDrag_ = false;
 
-    // 退出游戏按钮：右列 y=316 那排本来是空白（左列同排是「接受组队」），
-    //   背景图这块没有标签，底面/边框/文字全部自己画。
+    // 退出游戏按钮：PC 端放在「分辨率」那一行、缩小后的下拉框右侧；
+    //   素材改用人物属性窗「技能查看」同款红木中按钮（85x24 三帧）。
     SDL_Rect  quitRect_{ 0, 0, 0, 0 };
-    bool      quitHover_ = false;
-    bool      quitArmed_ = false;     // 在按钮内按下，抬起才触发（避免拖窗口误退出）
     std::function<void()> onQuit_;
 
     // 移动端「边距调节」按钮：左列 y=312 那排「接受组队」复选框左边的空白区

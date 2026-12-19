@@ -428,5 +428,6 @@ bool PartnerWindow::IsInWindow(int mx, int my) const
 
 bool PartnerWindow::IsDragArea(int mx, int my) const
 {
-    return IsInWindow(mx, my) && my < windowY + 28;
+    // 全窗空白可拖（lua 窗口口径）；行/按钮会认领按下
+    return IsInWindow(mx, my);
 }

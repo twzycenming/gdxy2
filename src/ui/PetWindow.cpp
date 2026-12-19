@@ -141,7 +141,8 @@ bool PetWindow::IsInWindow(int mx, int my) const
 
 bool PetWindow::IsDragArea(int mx, int my) const
 {
-    return IsInWindow(mx, my) && my < windowY + 24;
+    // 全窗空白可拖（lua 窗口口径）；名字输入框/按钮会认领按下
+    return IsInWindow(mx, my);
 }
 
 void PetWindow::OnMove()
@@ -263,7 +264,10 @@ bool PetWindow::HandleEvent(const SDL_Event& e)
 
     if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT &&
         IsInWindow(mx, my))
-        consumed = true;      // 窗口内空白左键吃掉
+    {
+        if (!consumed) KeepPendingDrag();      // 空白处：这一下照样能拖窗
+        consumed = true;                       // 窗口内空白左键吃掉
+    }
 
     return consumed;
 }

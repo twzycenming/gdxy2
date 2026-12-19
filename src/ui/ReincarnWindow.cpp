@@ -200,7 +200,8 @@ bool ReincarnWindow::IsInWindow(int mx, int my) const
 
 bool ReincarnWindow::IsDragArea(int mx, int my) const
 {
-    return IsInWindow(mx, my) && my >= windowY && my < windowY + 24;
+    // 全窗空白可拖（lua 窗口口径）
+    return IsInWindow(mx, my);
 }
 
 bool ReincarnWindow::HandleEvent(const SDL_Event& e)

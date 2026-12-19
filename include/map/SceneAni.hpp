@@ -76,8 +76,10 @@ public:
     bool Active() const { return !insts_.empty(); }
     int  SpotCount() const { return (int)insts_.size(); }
     int  MapId() const { return mapId_; }
-    // 空格键：给每个实例画白框 + 编号，用来跟导出的核对表对号
+    // 给每个实例画白框 + 编号，用来跟导出的核对表对号。
+    //   F12 GM 面板「地图特效调试」复选框直接读写这个开关（原空格键已取消）。
     void ToggleIndexOverlay();
+    void SetIndexOverlay(bool on) { indexOverlay_ = on; }
     bool IndexOverlay() const { return indexOverlay_; }
 
     // ── 手动微调（F9 开关）：对着官方客户端逐像素对位 ────────────────────
@@ -138,7 +140,7 @@ private:
     //   2 = 顶部 top
     int anchorY_ = 0;
     bool mark_ = false;      // GDXY2_SCENEANI_MARK=1：画锚点十字 + 帧矩形，用于核对坐标
-    bool indexOverlay_ = false;   // 空格键切换：白框 + 编号
+    bool indexOverlay_ = false;   // F12 GM「地图特效调试」复选框：白框 + 编号
     int mapW_ = 0, mapH_ = 0;   // 地图像素尺寸（0 = 不裁剪）
 
     // 微调模式

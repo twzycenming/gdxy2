@@ -111,7 +111,7 @@ SQL_IMPLIB := $(LIBDIR)/libsqlite3.dll.a
 # 默认 1.0.0 —— 对齐服务端 SERVER_EXE_VERSION，首次部署不会触发下载；
 # 以后服务端换新 exe 时两边一起加版本：make APPVER=1.0.1。
 # gdxy2.ini [H264] ExeVersion 可运行时覆盖（一般不用填）。
-APPVER ?= 1.0.1
+APPVER ?= 1.0.2
 
 #================ Compile Options ================
 # 源码是 GBK 编码：GCC 默认把源码当 UTF-8 处理，但实测中文注释/字符串

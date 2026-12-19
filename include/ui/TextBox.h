@@ -53,8 +53,12 @@ void AppendText(const std::string& utf8);
     bool IsDigitsOnly() const { return digitsOnly_; }
 
     // ---- 焦点（默认 true，保持老代码"谁都能吃键"的行为不变，由调用方切换）----
+    // 全局单焦点：任意一个 TextBox 拿到焦点时，之前持焦点的框会自动失焦，
+    // 避免主界面聊天输入框和窗口里的输入框同时吃键/互相抢焦点。
     void SetFocused(bool on);
     bool IsFocused() const { return focused_; }
+    // 让当前持有焦点的框失焦（鼠标点到窗口上时由主循环调用）。
+    static void ClearActiveFocus();
 
 private:
     // ---- 新增：数字模式 ----
@@ -69,6 +73,7 @@ private:
     bool   caretVisible_ = true;
     float  blinkInterval_ = 0.6f;
     float  blinkTimer_ = 0.0f;
+    Uint32 blinkLastTick_ = 0;   // 上次推进闪烁用的真实时钟（ms）；Draw/Update 共用，幂等
 
     TTF_Font*  font_ = nullptr;
     SDL_Color  color_{ 255, 255, 255, 255 };
@@ -113,6 +118,7 @@ private:
     void  RefreshSuggestions();                   // 重新计算候选
     void  ApplySuggestion(int idx);               // 应用某条候选
     void  SetCaret(int pos, bool keepSel);
+    void  AdvanceBlink();                         // 按真实时间推进光标闪烁（无 Update 的窗口也能闪）
     void  NormalizeSelection();                   // 只做越界保护，不再交换起点/终点
     void  GetSelRange(int& a, int& b) const;      // 有序选区 [a,b)：a==b 表示没选中
     void  DrawSuggestions(SDL_Renderer* r, int x, int y); // 画浮层
