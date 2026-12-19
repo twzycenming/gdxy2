@@ -908,10 +908,12 @@ void ResourcePhase(Session& s, const std::string& root)
     }
 }
 
+#if defined(__ANDROID__)
 // ---------------------------------------------------------------------------
-//  代码阶段：向服务端查询 server.ini [Version] ApkVersion，版本与本进程不一致就下 lean 包并拉起安装器。
+//  代码阶段（仅安卓）：向服务端查询 server.ini [Version] ApkVersion，版本与本进程不一致就下 lean 包并拉起安装器。
 //  lean 包 14 MB 左右、不含素材，覆盖安装不会动私有目录里那 2 GB 资源；
 //  装完版本号就变了，下次启动服务端下发的版本和本进程一致，不再触发。
+//  iOS 不能安装 APK，不编译该阶段，只做资源更新。
 // ---------------------------------------------------------------------------
 void ApkPhase(Session& s, const std::string& root)
 {
@@ -1016,7 +1018,6 @@ void ApkPhase(Session& s, const std::string& root)
     g_state.store(ST_INSTALL);
 }
 
-#if defined(__ANDROID__)
 // 拉起系统安装器。
 //
 // 这是实测出来的唯一可行解（这台 OPPO / ColorOS）：
@@ -1120,11 +1121,16 @@ void RunUpdate()
     ResourcePhase(s, root);
     if (g_stop.load()) return;
 
+    #if defined(__ANDROID__)
     // 资源处理完接着看代码版本，复用同一条连接，不重新握手
     if (s.Alive()) ApkPhase(s, root);
     if (g_stop.load()) return;
+#else
+    // iOS 无法安装 APK：跳过代码版本查询与 gdxy2_lean.apk 下载，只保留资源更新和在线保活
+    UPD_LOG("iOS 跳过 APK 代码更新，仅完成资源检查");
+#endif
 
-    // 更新流程结束后保持连接在线（服务端在线客户端列表可看到安卓端）
+    // 更新流程结束后保持连接在线（服务端在线客户端列表可看到客户端）
     if (s.Alive()) s.KeepAlive();
 }
 
