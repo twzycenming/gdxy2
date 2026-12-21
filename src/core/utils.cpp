@@ -3,7 +3,9 @@
 #include <stdarg.h>
 #include <fstream>
 #include <windows.h>
+#ifdef _WIN32
 #include <dbghelp.h>
+#endif
 #include <psapi.h>
 #include <cstdio>
 #include <cstdarg>
@@ -210,10 +212,10 @@ static void SyncLogFile()
         remove(tmpPath.c_str());
 }
 
+#ifdef _WIN32
 // 崩溃时把调用栈按「模块名 + RVA」写到 crash_stack.txt，配合 link.map / 无 strip 符号定位源码行
 static void WriteCrashStack(EXCEPTION_POINTERS* ep)
 {
-#ifdef _WIN32
     if (!ep || !ep->ContextRecord) return;
     HANDLE hf = CreateFileA("crash_stack.txt", GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -291,14 +293,14 @@ static void WriteCrashStack(EXCEPTION_POINTERS* ep)
     }
     if (pCleanup) pCleanup(proc);
     CloseHandle(hf);
-#endif
 }
+#endif  // _WIN32（WriteCrashStack）
 
 // 进程级 VEH：在所有 SEH / WER 之前拿到崩溃现场。只做原始栈内存转储（不调用堆/加载器），
 // 避免在 heap 已损坏时二次崩溃；事后用 link.map 地址表把栈里的返回地址反查成函数名。
+#ifdef _WIN32
 static LONG CALLBACK CrashVeh(PEXCEPTION_POINTERS ep)
 {
-#ifdef _WIN32
     if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
     const DWORD code = ep->ExceptionRecord->ExceptionCode;
     if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_STACK_OVERFLOW &&
@@ -370,9 +372,9 @@ static LONG CALLBACK CrashVeh(PEXCEPTION_POINTERS ep)
     }
     CloseHandle(hf);
     // 保持 s_handling=1：后续若再异常直接交给系统，不重复写
-#endif
     return EXCEPTION_CONTINUE_SEARCH;
 }
+#endif  // _WIN32（CrashVeh）
 
 // 崩溃时抢救日志：先 flush 缓冲，再写一次最终日志，然后交回系统默认处理（不吞异常）
 static LONG WINAPI LogOnCrash(EXCEPTION_POINTERS* ep)
@@ -436,12 +438,14 @@ static void FinalizeLog()
 
 void InstallCrashHandler()
 {
+#ifdef _WIN32
     static bool s_veh = false;
     if (!s_veh)
     {
         s_veh = true;
         AddVectoredExceptionHandler(1, CrashVeh);
     }
+#endif
     SetUnhandledExceptionFilter(LogOnCrash);
 }
 
