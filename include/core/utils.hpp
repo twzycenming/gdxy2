@@ -40,6 +40,7 @@ const char* FormatName(FileFormat f);
 bool IsAudioFormat(FileFormat f);
 bool IsImageFormat(FileFormat f);
 void ClearLog();
+void InstallCrashHandler();   // SDL_Init 等库会覆盖 UnhandledExceptionFilter，关键退出路径前重新挂上
 void Log(const char* fmt, ...);
 std::string GbkToUtf8(const char* gbk);
 std::string Utf8ToGbk(const std::string& utf8);

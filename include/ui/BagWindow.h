@@ -87,6 +87,8 @@ public:
     //   lua 道具.lua:285-293 丢弃按钮只认当前选中道具，先确认再 角色_物品丢弃
     std::function<void(int slotIndex, const std::string& name, const std::string& nid)>
         OnRequestDrop;
+    // 事件：点「摆摊」按钮（lua 角色_摆摊出摊 → 窗口层:打开摆摊盘点）
+    std::function<void()> OnStall;
     // 确认丢弃：按 nid 从「物品」表删整堆（等价 lua 物品:丢弃() 无 N → 删除整行）
     bool DropSlotByNid(const std::string& nid);
     // 当前选中的背包格（-1 无）

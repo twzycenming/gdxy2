@@ -32,7 +32,7 @@ class GmWindow : public UIWindow
 {
 public:
     static const int kPanelW = 520;
-    static const int kPanelH = 500;
+    static const int kPanelH = 540;
 
     GmWindow();
     ~GmWindow() override;
@@ -56,11 +56,13 @@ public:
     //   遮罩         : 地图遮罩的调试边框（复用原 g_showMaskDebug 接口，同 GDXY2_MASKBORDER）
     //   地图特效调试 : 新格式地图装饰的白框 + 编号（原空格键，改成复选框）
     //   动画边框     : NPC / 刷出的怪 / 角色 / 假人 当前动画帧的调试边框（复用 Was::SetDebugBox）
+    //   传送点边框   : 地图 Jump 踩点传送点动画的白色边框（GM 可选中后 WASD 调坐标，Alt+S 写回原 inc）
     //   面板关掉后勾选状态仍保持（成员不销毁）
     bool ShowObstacles()   const;
     bool ShowMaskBorder()  const;
     bool MapFxDebug()      const;
     bool ShowAnimBorder()  const;
+    bool ShowJumpBorder()  const;
     bool Inited() const { return inited_; }
 
     // 自检口子（命令行用，等价于用户点一下 / 点「跳转」）
@@ -157,6 +159,7 @@ private:
     std::unique_ptr<MultiSelectButton> maskBorderCheck_;  // 遮罩（原 g_showMaskDebug 接口）
     std::unique_ptr<MultiSelectButton> mapFxCheck_;       // 地图特效调试（装饰白框+编号）
     std::unique_ptr<MultiSelectButton> animBorderCheck_;  // 动画边框（NPC/怪/角色/假人）
+    std::unique_ptr<MultiSelectButton> jumpBorderCheck_;  // 传送点边框（Jump 踩点传送点动画）
     bool inited_ = false;
 
     // ── 地图跳转：输入框 + 两个下拉框（新 / 旧），共用一个「跳转」──────────

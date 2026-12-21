@@ -39,6 +39,13 @@ namespace Reincarn
     //   已按 转生 过滤可见数量：转生 < 2 只显示 4 个（鬼族只有 3 个）
     std::vector<int> AvatarsFor(int race, int sex, int turn);
 
+    // 转种族 / 转生重选窗口的候选外形（转种族.lua:10-17 + 置角色数量）
+    //   turn=0 显示 3 个，turn=1~2 显示 4 个，turn>=3 显示 5 个（鬼族始终 3 个）
+    std::vector<int> AvatarsForChange(int race, int sex, int turn);
+
+    // 外形介绍文本（lua 转种族.lua / 转生窗口.lua 的 _说明，逐字保留 #r 换行）
+    std::string DescOf(int shape);
+
     // lua 接口:转生条件检测(性别) —— 返回空串表示通过，否则是 lua 原样提示
     //   gender 传 0 表示不校验「已婚不能改性别」（本工程未接婚姻，恒为不校验）
     std::string Check(const RoleInfo& role, int gender = 0);
@@ -46,6 +53,13 @@ namespace Reincarn
     // lua 接口:转生处理(种族, 性别, 外形)
     //   err 返回 lua 文案；成功时 role 已被改好并落库（含 外形/原形/头像/等级/转生/性别/种族 列）
     bool Process(RoleInfo& role, int shape, std::string* err = nullptr);
+
+    // lua 接口:换角色检测(性别) —— 空串通过，否则返回 lua 原样提示
+    std::string CheckRaceChange(const RoleInfo& role, int newSex = 0);
+
+    // 转种族（npc\黄大仙.lua → 换角色窗口 → 换角色处理）：
+    //   扣 50W 银子，改 外形/头像/原形/种族/性别，门派技能同阶转换并人物洗点
+    bool ChangeRace(RoleInfo& role, int race, int sex, int shape, std::string* err = nullptr);
 
     // 剧情进度（数据 blob 的 转生剧情 = { 进度 = n }；对应 lua 的 转生任务1 任务对象）
     int  StoryProgress(const RoleInfo& role);

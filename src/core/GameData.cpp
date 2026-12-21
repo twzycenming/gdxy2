@@ -557,5 +557,9 @@ void PrintErrors()
 
 } // namespace GameData
 
-// tweetnacl 只需要这个符号（验签路径不产生随机数）
+#if !defined(__ANDROID__) && !defined(GDXY2_IOS)
+// PC 端 tweetnacl 只需要这个符号（验签路径不产生随机数）。
+// 移动端由 src/core/wire_crypto.c 提供基于 /dev/urandom 的真实 CSPRNG 实现，
+// 这里不能再定义空实现，否则会与 wire_crypto.c 里的 randombytes 重复符号。
 extern "C" void randombytes(unsigned char*, unsigned long long) {}
+#endif

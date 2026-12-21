@@ -98,7 +98,17 @@ bool HasTitle(const RoleInfo& r, const char* title)
 bool WearingEquip(long long roleId)
 {
     std::vector<DbItem> eq;
-    return ItemStore::LoadEquips(roleId, eq) && !eq.empty();
+    if (!ItemStore::LoadEquips(roleId, eq)) return false;
+    for (const auto& it : eq)
+    {
+        const int part = it.pos & ~ItemStore::kEquipFlag;
+        // 与道具窗装备格一致：只有 2帽子/4项链/5武器/6衣服/10鞋子 是可见可右键脱下的；
+        // 其余部位(1披风/3面具/7,8戒指/9挂件/11腰带/12护身符)在道具窗是隐藏的 1x1 格，
+        // 玩家无法看到也无法点击卸下（例如 GM 神装套里的披风），不能拿它们来拦截转种族/转生。
+        if (part == 2 || part == 4 || part == 5 || part == 6 || part == 10)
+            return true;
+    }
+    return false;
 }
 
 // lua 数据库\角色.lua:59 门派技能
@@ -305,6 +315,125 @@ bool Process(RoleInfo& role, int shape, std::string* err)
 
     Log("[REINC] 转生成功 rid=%lld 转生 %d→%d 外形=%d(%s) 等级=%lld 种族=%d 性别=%d\n",
         rid, oldTurn, newTurn, shape, nd->name, newLv, nd->race, nd->sex);
+    return true;
+}
+
+std::string CheckRaceChange(const RoleInfo& role, int newSex)
+{
+    if (!role.HasData()) return "角色数据为空";
+    const long long rid = role.DBNum("id");
+    // lua 接口:换角色检测 —— 佩戴装备 / 组队 / 结婚改性别
+    if (WearingEquip(rid)) return "请先卸下人物装备！";
+    // 本工程单机无组队/婚姻系统，与 lua 中配偶为空时的行为一致
+    (void)newSex;
+    return std::string();
+}
+
+bool ChangeRace(RoleInfo& role, int race, int sex, int shape, std::string* err)
+{
+    if (err) err->clear();
+    if (!role.HasData()) { if (err) *err = "角色数据为空"; return false; }
+    const ShapeDef* nd = Shape(shape);
+    if (!nd) { if (err) *err = "外形无效"; return false; }
+    // 未指定种族/性别时以所选外形为准；指定了则校验一致
+    if (race > 0 && nd->race != race)
+    {
+        if (err) *err = "所选外形与种族不符";
+        return false;
+    }
+    if (sex > 0 && nd->sex != sex)
+    {
+        if (err) *err = "所选外形与性别不符";
+        return false;
+    }
+    // lua 黄大仙.lua 菜单1：换角色检测() → 换角色处理(种族, 性别, 外形)
+    const std::string why = CheckRaceChange(role, nd->sex);
+    if (!why.empty()) { if (err) *err = why; return false; }
+
+    const long long rid = role.DBNum("id");
+    // 银子 以角色表列为准（数据 blob 里虽然有同名初始字段固定为 0，不能拿来判断）
+    long long silver = role.DBNum("银子");
+    {
+        SQLiteDB db;
+        if (db.Open(ResDbPath().c_str(), true))
+        {
+            SQLiteDB::Params p;
+            p.push_back(rid);
+            SQLiteDB::Rows rows;
+            if (db.Query("SELECT 银子 FROM \"角色\" WHERE id = ?", p, rows) && !rows.empty())
+            {
+                auto it = rows[0].find(U("银子"));
+                if (it != rows[0].end()) silver = SQLiteDB::ToInt(it->second);
+            }
+            db.Close();
+        }
+    }
+    if (silver < 500000)
+    {
+        if (err) *err = "你身上的银两不足50W两！";
+        return false;
+    }
+    const int oldShape = (int)NumOf(role, "原形");
+    const long long lv = NumOf(role, "等级");
+    const long long turn = NumOf(role, "转生");
+
+    role.data.Set("银子", LuaValue::Num(silver - 500000));
+    role.data.Set("外形", LuaValue::Num(shape));
+    role.data.Set("头像", LuaValue::Num(shape));
+    role.data.Set("原形", LuaValue::Num(shape));
+    role.data.Set("种族", LuaValue::Num(nd->race));
+    role.data.Set("性别", LuaValue::Num(nd->sex));
+
+    // lua 门派技能转换：旧门派[g][i] → 新门派[g][i]（同门派组、同阶位）
+    const ShapeDef* od = Shape(oldShape);
+    if (od)
+    {
+        std::vector<SkillStore::Skill> all;
+        if (!SkillStore::LoadAll(rid, all))
+        {
+            if (err) *err = "读技能表失败";
+            return false;
+        }
+        for (int g = 0; g < 3; ++g)
+        {
+            const int oi = SchoolIndex(od->schools[g]);
+            const int ni = SchoolIndex(nd->schools[g]);
+            if (oi < 0 || ni < 0) continue;
+            for (int i = 0; i < 5; ++i)
+            {
+                const std::string oldName = kSchoolSkills[oi][i];
+                const std::string newName = kSchoolSkills[ni][i];
+                bool has = false;
+                for (const auto& s : all)
+                    if (s.name == oldName) { has = true; break; }
+                if (has) SkillStore::Rename(rid, oldName, newName, nullptr);
+            }
+        }
+    }
+
+    // lua 角色_人物洗点：四维 = 等级，潜力 = 等级*4 + 转生*60
+    role.data.Set("根骨", LuaValue::Num(lv));
+    role.data.Set("灵性", LuaValue::Num(lv));
+    role.data.Set("力量", LuaValue::Num(lv));
+    role.data.Set("敏捷", LuaValue::Num(lv));
+    role.data.Set("潜力", LuaValue::Num(lv * 4 + turn * 60));
+    RoleRecalcStats(role, true, true);
+
+    std::string saveErr;
+    if (!RoleSaveData(role, &saveErr))
+    {
+        if (err) *err = "存档失败：" + saveErr;
+        return false;
+    }
+    SaveRoleField(rid, "银子", (int64_t)(silver - 500000));
+    role.row[U("银子")] = (int64_t)(silver - 500000);
+    SaveRoleField(rid, "外形", (int64_t)shape);
+    SaveRoleField(rid, "原形", (int64_t)shape);
+    SaveRoleField(rid, "头像", (int64_t)shape);
+    SaveRoleField(rid, "种族", (int64_t)nd->race);
+    SaveRoleField(rid, "性别", (int64_t)nd->sex);
+    Log("[REINC] 转种族 rid=%lld → 外形=%d(%s) 种族=%d 性别=%d 消耗银子=500000 剩余=%lld\n",
+        rid, shape, nd->name, nd->race, nd->sex, silver - 500000);
     return true;
 }
 

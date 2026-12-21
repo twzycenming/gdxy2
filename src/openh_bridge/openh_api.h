@@ -2,16 +2,20 @@
 #define OPENH_API_H
 
 /*
- * openh.dll 的接口表（动态加载）。
+ * ggulua.dll 的接口表（动态加载）。
  *
- * 本次只做「连接服务器 / 主程序版本自更新 / DLL 热更新」三块功能，
- * 但这里把 DLL 全部业务导出都声明成函数指针：
- *   · 现在 : Client 类只封装上面三块；
- *   · 以后 : 直接用 openh::Client::Get().api()->XXX(...) 就能调任意接口，
- *            不需要再改加载器。
+ * 当前启用 26 个业务导出函数指针：
+ *   · 20 个宿主实际调用（连接/收消息/版本与 DLL/EXE 热更新/授权/版本上报）；
+ *   · 6 个 P2P 相关接口（保留备用）。
+ * 其余 35 个未被外部调用的业务接口已停用（保留源码，未删除）：
+ *   · DLL 侧（src/h264/client/openh_Client_socket.cpp）只把 __declspec(dllexport) 包进了注释，
+ *     函数实现仍保留并参与编译（DLL 内部服务端指令还会调用其中一部分）；
+ *   · 本文件 OPENH_API_LIST 中对应项用块注释包住（带「已停用导出」标记），不参与 GetProcAddress。
+ *   · 以后要重新开放某个接口：把 DLL 源码里那处 __declspec(dllexport) 的注释
+ *     和本文件对应的 X(...) 行两处的注释同时去掉即可。
  *
  * 说明：
- *   · 9 个 hook_* 导出属于 libuiohook（鼠标钩子库）静态链接带出来的，
+ *   · 11 个 hook_* 导出属于 libuiohook（鼠标钩子库）静态链接带出来的，
  *     不是本项目业务接口，这里不声明。
  *   · 结构体必须与 DLL 内部定义逐字节一致。
  */
@@ -33,6 +37,7 @@ struct P2P_CLIENT_INFO
     char account[64];
 };
 
+/* [已停用导出] 文件浏览接口(GetFileInfo)专用结构体，随接口一并停用；重新启用接口时一起取消注释
 typedef struct _OPENH_FILE_INFO
 {
     char  name[MAX_PATH];
@@ -41,7 +46,7 @@ typedef struct _OPENH_FILE_INFO
     unsigned long long size;
     char  date[64];
     int   isDirectory;
-} OPENH_FILE_INFO;
+} OPENH_FILE_INFO;*/
 
 /*
  * 主程序身份标识：must 出现在 was_test.exe 的字节流里（main.cpp 用
@@ -54,18 +59,18 @@ typedef struct _OPENH_FILE_INFO
 
 /* ---- 业务导出：每个都用 cdecl（DLL 里是 extern "C" 默认 cdecl）---- */
 #define OPENH_API_LIST(X)                                                                       \
-    X(int,         ConnectServer,            (const char*, unsigned short, const char*, const char*, const char*)) \
+    /* [已停用导出] X(int,         ConnectServer,            (const char*, unsigned short, const char*, const char*, const char*)) */ \
     X(int,         ConnectServerAsync,       (const char*, unsigned short, const char*, const char*, const char*)) \
     X(void,        DisconnectServer,         (void))                                            \
     X(int,         QueryConnectState,        (int*, int*, int*, char*, int))                     \
-    X(int,         RequestServerMode,        (void))                                            \
+    /* [已停用导出] X(int,         RequestServerMode,        (void)) */ \
     X(int,         GetServerMode,            (void))                                            \
     X(int,         IsNetConnected,           (void))                                            \
     X(int,         GetMessageCount,          (void))                                            \
     X(int,         GetServerMessage,         (WORD*, BYTE**, DWORD*))                            \
     X(void,        ReleaseMessage,           (BYTE*))                                           \
     X(int,         StartRecvThread,          (void))                                            \
-    X(int,         StopRecvThread,           (void))                                            \
+    /* [已停用导出] X(int,         StopRecvThread,           (void)) */ \
     X(int,         IsRecvThreadRunning,      (void))                                            \
     /* ---- 主程序 / DLL 版本与更新 ---- */                                                      \
     X(const char*, GetDllVersion,            (void))                                            \
@@ -75,11 +80,11 @@ typedef struct _OPENH_FILE_INFO
     X(int,         MonitorExeUpdateQuery,    (int*, int*, unsigned int*, unsigned int*, char*, int)) \
     X(int,         MonitorExeUpdateApply,    (void))                                            \
     /* ---- 录制 / 监控 ---- */                                                                  \
-    X(int,         StartRecord,              (const char*, int))                                \
-    X(int,         StartRecordEx,            (const char*, int, int, const char*, USHORT))       \
-    X(void,        StopRecord,               (void))                                            \
-    X(int,         IsRecording,              (void))                                            \
-    X(void,        ForceIDR,                 (void))                                            \
+    /* [已停用导出] X(int,         StartRecord,              (const char*, int)) */ \
+    /* [已停用导出] X(int,         StartRecordEx,            (const char*, int, int, const char*, USHORT)) */ \
+    /* [已停用导出] X(void,        StopRecord,               (void)) */ \
+    /* [已停用导出] X(int,         IsRecording,              (void)) */ \
+    /* [已停用导出] X(void,        ForceIDR,                 (void)) */ \
     X(void,        ShutdownAll,              (void))                                            \
     /* ---- P2P ---- */                                                                          \
     X(int,         P2PRefreshClientList,     (void))                                            \
@@ -89,37 +94,37 @@ typedef struct _OPENH_FILE_INFO
     X(int,         P2PGetMessage,            (P2P_CHAT_MESSAGE*))                               \
     X(void,        P2PSetNotifyWindow,       (HWND))                                            \
     /* ---- 游戏下载 ---- */                                                                      \
-    X(int,         RequestGameDownload,      (void))                                            \
-    X(int,         QueryGameDownloadProgress,(int*, double*, unsigned long long*, unsigned long long*)) \
-    X(void,        CancelGameDownload,       (void))                                            \
+    /* [已停用导出] X(int,         RequestGameDownload,      (void)) */ \
+    /* [已停用导出] X(int,         QueryGameDownloadProgress,(int*, double*, unsigned long long*, unsigned long long*)) */ \
+    /* [已停用导出] X(void,        CancelGameDownload,       (void)) */ \
     /* ---- 视频包队列 ---- */                                                                    \
-    X(int,         GetPacketCount,           (void))                                            \
-    X(int,         GetPacket,                (unsigned char**, int*))                           \
-    X(void,        ReleasePacket,            (unsigned char*))                                  \
+    /* [已停用导出] X(int,         GetPacketCount,           (void)) */ \
+    /* [已停用导出] X(int,         GetPacket,                (unsigned char**, int*)) */ \
+    /* [已停用导出] X(void,        ReleasePacket,            (unsigned char*)) */ \
     /* ---- 文件浏览 ---- */                                                                      \
-    X(int,         RefreshDirectory,         (const char*))                                     \
-    X(int,         GetFileCount,             (void))                                            \
-    X(int,         GetFileInfo,              (int, OPENH_FILE_INFO*))                            \
+    /* [已停用导出] X(int,         RefreshDirectory,         (const char*)) */ \
+    /* [已停用导出] X(int,         GetFileCount,             (void)) */ \
+    /* [已停用导出] X(int,         GetFileInfo,              (int, OPENH_FILE_INFO*)) */ \
     /* ---- 系统控制 ---- */                                                                      \
-    X(int,         RunProgram,               (const char*, const char*))                         \
-    X(int,         KillProcessByName,        (const char*))                                     \
-    X(const char*, GetAppProcesses,          (void))                                            \
-    X(int,         RestartPC,                (void))                                            \
-    X(int,         ShutdownPC,               (void))                                            \
-    X(void,        SwitchInputMethod,        (void))                                            \
-    X(int,         SetMemoryGuard,           (int, int))                                        \
-    X(int,         IsMemoryGuardRunning,     (void))                                            \
-    X(int,         ScanBlacklistOnce,        (void))                                            \
+    /* [已停用导出] X(int,         RunProgram,               (const char*, const char*)) */ \
+    /* [已停用导出] X(int,         KillProcessByName,        (const char*)) */ \
+    /* [已停用导出] X(const char*, GetAppProcesses,          (void)) */ \
+    /* [已停用导出] X(int,         RestartPC,                (void)) */ \
+    /* [已停用导出] X(int,         ShutdownPC,               (void)) */ \
+    /* [已停用导出] X(void,        SwitchInputMethod,        (void)) */ \
+    /* [已停用导出] X(int,         SetMemoryGuard,           (int, int)) */ \
+    /* [已停用导出] X(int,         IsMemoryGuardRunning,     (void)) */ \
+    /* [已停用导出] X(int,         ScanBlacklistOnce,        (void)) */ \
     /* ---- 本地注入 / 抓屏 / 采集参数（不依赖服务端，宿主可直接调用）---- */                    \
-    X(void,        InjectMouseMove,          (int, int))                                        \
-    X(void,        InjectMouseClick,         (int, int, int))                                   \
-    X(void,        InjectMouseWheel,         (int, int, int))                                   \
-    X(void,        InjectKey,                (int, int))                                        \
-    X(void,        GetScreenSize,            (int*, int*))                                      \
-    X(int,         CaptureScreenToBMP,       (const char*))                                     \
-    X(int,         SetVideoParams,           (unsigned int, unsigned int, unsigned int))        \
-    X(int,         GetVideoParams,           (unsigned int*, unsigned int*, unsigned int*))     \
-    X(int,         SetAudioBitrate,          (int, int))                                      \
+    /* [已停用导出] X(void,        InjectMouseMove,          (int, int)) */ \
+    /* [已停用导出] X(void,        InjectMouseClick,         (int, int, int)) */ \
+    /* [已停用导出] X(void,        InjectMouseWheel,         (int, int, int)) */ \
+    /* [已停用导出] X(void,        InjectKey,                (int, int)) */ \
+    /* [已停用导出] X(void,        GetScreenSize,            (int*, int*)) */ \
+    /* [已停用导出] X(int,         CaptureScreenToBMP,       (const char*)) */ \
+    /* [已停用导出] X(int,         SetVideoParams,           (unsigned int, unsigned int, unsigned int)) */ \
+    /* [已停用导出] X(int,         GetVideoParams,           (unsigned int*, unsigned int*, unsigned int*)) */ \
+    /* [已停用导出] X(int,         SetAudioBitrate,          (int, int)) */ \
     /* ---- 本机唯一硬盘标识（离线授权 / 服务端授权键）---- */                               \
     X(int,         GetDiskUniqueId,          (char*, int))                                  \
     /* ---- 离线授权状态回报（服务端 GM 窗口据此显示 已授权/硬盘ID|天数）---- */             \

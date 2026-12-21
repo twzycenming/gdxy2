@@ -60,6 +60,10 @@ struct NpcInfo {
     int         avatarId = 0;        // photo/npc/<id>.tga（lua 服务端 NPC 的 头像 字段；0 = 无头像）
     std::string script;              // lua 的 脚本 字段：npc/<地图>/<名称>.lua
     std::string category = "普通";   // 小地图分类：普通/任务/商业/传送
+    // 固定地图 NPC 才 >=0（来自 NpcMapData.dat 的行索引 / 地图号）；动态刷出的怪、假人等为 -1。
+    // GM「动画边框」编辑模式用它把改后的坐标写回 NPC 坐标覆盖配置。
+    int         mapNpcIndex = -1;
+    int         mapNpcMapId = 0;
     NpcType     type = NpcType::Static;
     float       wanderRadius = 0.0f;
     float       worldX = 0.0f, worldY = 0.0f;

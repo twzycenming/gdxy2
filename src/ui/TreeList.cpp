@@ -82,6 +82,7 @@ void TreeList::Clear()
     rows_.clear();
     order_.clear();
     selRow_ = 0;
+    hoverRow_ = 0;
     nextId_ = 1;
     contentH_ = 0;
     // lua 清空 不动滚动位置（重填列表后仍在原处），这里同样保留 scroll_ 并夹取
@@ -305,6 +306,19 @@ bool TreeList::HandleEvent(const SDL_Event& e)
 
     switch (e.type)
     {
+    case SDL_MOUSEMOTION:
+    {
+        // lua 列表:获得鼠标 → 焦点行；失去鼠标 → 焦点行清 0（黄条 (255,255,0,128)）
+        const int mx = e.motion.x, my = e.motion.y;
+        int hid = 0;
+        if (mx >= x_ && mx < x_ + w_ && my >= y_ && my < y_ + h_)
+        {
+            const int idx = RowAt(mx, my);
+            if (idx >= 0 && idx < (int)rows_.size()) hid = rows_[idx].id;
+        }
+        hoverRow_ = hid;
+        return false;
+    }
     case SDL_MOUSEWHEEL:
     {
         int mx = 0, my = 0;
@@ -376,6 +390,13 @@ void TreeList::Render(SDL_Renderer* r)
             SDL_SetRenderDrawColor(r, 0, 0, 240, 128);
             SDL_Rect sel = { x_, ry, w_, rowH_ };
             SDL_RenderFillRect(r, &sel);
+        }
+        // lua GUI列表：焦点精灵黄条画在选中精灵之后（同 GUI\列表.lua:111-124）
+        if (row.id == hoverRow_) {
+            SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+            SDL_SetRenderDrawColor(r, 255, 255, 0, 128);
+            SDL_Rect hov = { x_, ry, w_, rowH_ };
+            SDL_RenderFillRect(r, &hov);
         }
 
         // 分类行：收展按钮（lua 按钮 (0,0,19,19) + 精灵 置中心(-5,-5) → 画在 +5,+3）+ 名称 x=25

@@ -131,6 +131,7 @@ private:
     int  contentH_ = 0;
     int  scroll_ = 0;
     int  selRow_ = 0;              // 选中行 id（0 = 无）
+    int  hoverRow_ = 0;            // 悬停行 id（0 = 无，lua 焦点精灵黄条）
     int  nextId_ = 1;
 
     bool draggingThumb_ = false;

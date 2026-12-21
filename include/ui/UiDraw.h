@@ -22,6 +22,15 @@ void NineSliceTiled(SDL_Renderer* r, SDL_Texture* tex, int texW, int texH,
                     int x, int y, int w, int h,
                     int p1, int p2, int p3, int p4, int sideY);
 
+// lua 取拉伸图像_宽度（资源.lua）：保持源图高度，仅左右 p1/p2 原样、中间按宽度裁切或平铺
+//   （列表框标题.tcp p1=p2=25 高 20；标签栏底图.tcp p1=p2=13 高 10）
+void StretchWidth(SDL_Renderer* r, SDL_Texture* tex, int texW, int texH,
+                  int x, int y, int w, int p1, int p2);
+
+// 同上，但目标高度 h 与源图高度不同时先把整张图缩放到 h（lua 红木中按钮：按钮.tcp 先拉伸(85,26) 再按宽度拉伸）
+void StretchWidthHeight(SDL_Renderer* r, SDL_Texture* tex, int texW, int texH,
+                        int x, int y, int w, int h, int p1, int p2);
+
 // 直接缩放贴图（窗口层用，不经过 GT 地图变换）：src 为 NULL 表示整张
 void Blit(SDL_Renderer* r, SDL_Texture* tex, const SDL_Rect* src, const SDL_Rect* dst);
 

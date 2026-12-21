@@ -462,6 +462,12 @@ void ShopWindow::Render()
     {
         const SDL_Rect& rc = tabBtns_[i]->GetRect();
         const bool sel = ((int)i == activeTab);
+        // lua 界面\自定义.lua 创建标签按钮：
+        //   命中框 (x, 26, 70, 41)
+        //   选中态：标签.tcp 拉伸 70x41 @ y      （置中心(0,0)）
+        //   未选中：标签.tcp 拉伸 70x32 @ y+6    （置中心(0,-6) → 显示坐标 y-(-6)=y+6，
+        //           不是 y-6！未选中按钮整体沉在选中按钮下方）
+        //   文字先在 70x41 画布垂直居中，随贴图一起偏移：选中 y，未选中 y+6
         if (tabWas_.GetFrame(0))
         {
             TextStyle t;
@@ -470,20 +476,22 @@ void ShopWindow::Render()
             t.color = kGold;
             t.align = TextAlign::Center;
             tabBtns_[i]->SetSelected(sel);
-            tabBtns_[i]->SetDrawRect(rc.x, rc.y + (sel ? 0 : -6), rc.w, sel ? 41 : 32);
-            tabBtns_[i]->SetText(ShopCategoryName((int)i), t);
+            tabBtns_[i]->SetDrawRect(rc.x, rc.y + (sel ? 0 : 6), rc.w, sel ? 41 : 32);
+            tabBtns_[i]->ClearText();   // 背景与文字分开画，文字按 41 高框居中再随状态偏移
             tabBtns_[i]->Render();
+            TextRender::Get().DrawIn(ShopCategoryName((int)i),
+                                     SDL_Rect{ rc.x, rc.y + (sel ? 0 : 6), rc.w, 41 }, t);
         }
         else
         {
-            UiDraw::Fill(renderer, rc.x, rc.y, rc.w, 32, 60, 44, 30, 230);
+            UiDraw::Fill(renderer, rc.x, rc.y + (sel ? 0 : 6), rc.w, sel ? 41 : 32, 60, 44, 30, 230);
             TextStyle t;
             t.size = 16;
             t.bold = true;
             t.color = kGold;
             t.align = TextAlign::Center;
             TextRender::Get().DrawIn(ShopCategoryName((int)i),
-                                     SDL_Rect{ rc.x, rc.y - (sel ? 0 : 6), rc.w, sel ? 41 : 32 }, t);
+                                     SDL_Rect{ rc.x, rc.y + (sel ? 0 : 6), rc.w, 41 }, t);
         }
     }
 
@@ -634,8 +642,8 @@ void ShopWindow::Render()
     // 关闭按钮（lua 创建红木关闭按钮）
     closeBtn_->Render();
 
-    // 标题最后画：lua 的 HYF 字模在标签栏之上（标签 y=26 起，常态贴图向上铺到 y=20，
-    // 若先画标题就会被标签压掉下半截）
+    // 标题最后画：lua 的 HYF 字模在标签栏之上（标签命中 y=26 起，选中态贴图占 y=26..67，
+    // 若先画标题会被标签压到，所以统一最后画）
     TextStyle title;
     title.size = 17;
     title.bold = true;

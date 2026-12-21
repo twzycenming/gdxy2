@@ -9,6 +9,9 @@ NpcInfo::NpcInfo(NpcInfo&& o) noexcept
       name(std::move(o.name)),
       avatarId(o.avatarId),
       script(std::move(o.script)),
+      category(o.category),
+      mapNpcIndex(o.mapNpcIndex),
+      mapNpcMapId(o.mapNpcMapId),
       type(o.type),
       wanderRadius(o.wanderRadius),
       worldX(o.worldX), worldY(o.worldY),
@@ -64,6 +67,9 @@ NpcInfo& NpcInfo::operator=(NpcInfo&& o) noexcept
     name = std::move(o.name);
     avatarId = o.avatarId;
     script = std::move(o.script);
+    category = o.category;
+    mapNpcIndex = o.mapNpcIndex;
+    mapNpcMapId = o.mapNpcMapId;
     type = o.type;
     wanderRadius = o.wanderRadius;
     worldX = o.worldX; worldY = o.worldY;

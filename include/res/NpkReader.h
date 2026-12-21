@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-//  NpkReader.h -- 大话西游2 npk 包只读访问器（resource.npk / resource_1.npk）
+//  NpkReader.h -- 大话西游2 npk 包只读访问器（assets\data\npk\resource.npk / resource_1.npk）
 //
 //  文件结构（实测，E:\大话西游2_经典版\res\res2d\resource.npk 568MB）：
 //    0x00  'NXPK'

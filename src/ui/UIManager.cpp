@@ -104,7 +104,12 @@ bool UIManager::HandleEvent(const SDL_Event& e)
         if (!consumed && std::getenv("GDXY2_UITEST"))
             Log("[UI] 点击由最上层窗口独占（窗内无控件认领，已拦截）(%d,%d)\n", mx, my);
         if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT)
-            BringToFront(target);
+        {
+            // 点击回调里可能打开了新窗口并置顶（如摆摊盘点→预览 查看购买）。
+            // 此时不能再把原点击窗口 BringToFront 盖回去，否则新窗口会开在它后面。
+            if (windows.empty() || windows.back() == target)
+                BringToFront(target);
+        }
         return true;
     }
 

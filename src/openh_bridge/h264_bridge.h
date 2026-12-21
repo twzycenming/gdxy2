@@ -10,7 +10,7 @@
  *   （可选）菜单  : H264_UpdateExe() / H264_UpdateDll() 手动触发检查
  *
  * 后台线程每秒 Tick 一次，负责：异步连接、断线重连、版本比对、
- * openh_update.dll 热替换、monitor_update.exe 下载完成后重启更新。
+ * ggulua_update.dll 热替换、monitor_update.exe 下载完成后重启更新。
  */
 
 #ifdef __cplusplus
@@ -95,20 +95,19 @@ int         H264_PollGmCommand(H264_GmCommand* out);
 int         H264_GmAuthorized(void);
 void        H264_SetGmAuthorized(int on);
 
-/* 本机唯一硬盘标识（转发自 openh.dll 的 GetDiskUniqueId，离线授权按它绑定机器） */
+/* 本机唯一硬盘标识（转发自 ggulua.dll 的 GetDiskUniqueId，离线授权按它绑定机器） */
 int         H264_GetDiskUniqueId(char* out, int size);
 
 /* 向服务端回报本机离线授权状态：valid=1 有效 / 0 无或已过期，days=剩余天数 */
 int         H264_SetOfflineAuthStatus(int valid, int days);
 
 /*
- * 全量接口表：openh.dll 的 51 个业务导出已经按名字全部 GetProcAddress 到这张表上，
- * 返回 NULL 表示 DLL 还没加载成功。除本文件已封装的三块（连接/主程序更新/DLL 热更新）之外，
- * 其余接口直接按需调用即可，例如：
- *      H264_Api()->StartRecord("D:\\a.mp4", 0);
+ * 接口表：ggulua.dll 当前对外导出 26 个业务接口（20 个宿主实际调用 + 6 个 P2P），
+ * 已按名字全部 GetProcAddress 到这张表上，返回 NULL 表示 DLL 还没加载成功。
+ * 其余 35 个未被外部调用的接口已在 DLL 侧停用导出，并同步注释在 openh_api.h 中（需要时再开启）。
+ * 保留的 P2P 接口可按需调用，例如：
  *      H264_Api()->P2PSendMessage(id, "hi");
- *      H264_Api()->RestartPC();
- * 注意：这些调用都要求当前进程是 openh.dll 的主实例（否则返回 -100）。
+ * 注意：这些调用都要求当前进程是 ggulua.dll 的主实例（否则返回 -100）。
  */
 const OpenhApi* H264_Api(void);
 

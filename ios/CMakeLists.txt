@@ -137,6 +137,7 @@ list(FILTER GD_GAME_SRC EXCLUDE REGEX "/src/(h264|openh_bridge)/")
 # 漏掉它们的后果是链接期 undefined symbol: crypto_sign_open / sqlite3_open_v2 / gsm_create
 file(GLOB GD_GSM610_SRC "${GD_ROOT}/src/audio/gsm610/*.c")
 list(APPEND GD_GAME_SRC
+    "${GD_ROOT}/src/core/wire_crypto.c"
     "${GD_ROOT}/src/core/tweetnacl.c"
     "${GD_ROOT}/src/sqlite3.c"
     ${GD_GSM610_SRC})

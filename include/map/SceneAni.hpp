@@ -7,8 +7,8 @@
 //          动画是 res2d\resource\ani\<组>\<名>.dds（DXT1/DXT5 图集）+ 同名 .plist（帧矩形）。
 //
 //  数据链路（全部只读，不动用户已有文件）：
-//    assets\scene_ani_export\scene_ani.bin   'SAI1' + u32 count + N×(mapId, y, x, key[16], len, path)
-//    assets\resource.npk / resource_1.npk     图集与 plist 直接从包里取（不解包到磁盘）
+//    assets\data\npk\scene_ani_*.bin        'SAI1' + u32 count + N×(mapId, y, x, key[16], len, path)
+//    assets\data\npk\resource.npk / resource_1.npk  图集与 plist 直接从包里取（不解包到磁盘）
 //
 //  资源名解析：表里的 path 是逻辑名（如 "dong_wu/ya_zi_stand6"），包内实际文件名多一个
 //  变体后缀（"ya_zi_stand6" / "…0" / "…_0"），按 base → base+"0" → base+"_0" 依次试，

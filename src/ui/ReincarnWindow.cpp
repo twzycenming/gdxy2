@@ -17,56 +17,6 @@ const int kCellW = 67, kCellH = 80;
 const int kColX[2] = { 15, 90 };
 const int kRowY[3] = { 23, 113, 203 };
 
-// lua 转生窗口.lua:16 _说明（只保留文本质，头像动画略）
-const char* kDesc[] = {
-    "",
-    "逍遥生#r【种族】人【性别】男#r【武器】扇或剑#r一袭白衫一把铁扇或一柄长剑,凭此三物而走遍江湖。",
-    "剑侠客#r【种族】人【性别】男#r【武器】剑或锤#r潇洒倜傥，风度不凡。",
-    "猛壮士#r【种族】人【性别】男#r【武器】斧头或拳套#r豪迈而不拘小节，讲义气重情谊。",
-    "俏千金#r【种族】人【性别】女#r【武器】刀或枪#r出身于富贵之家，却不喜欢养尊处优。",
-    "飞燕女#r【种族】人【性别】女#r【武器】钩或鞭#r从小被异人带进深山修炼武艺。",
-    "英女侠#r【种族】人【性别】女#r【武器】刀或棒#r名士之女，贤淑端庄。",
-    "巨魔王#r【种族】魔【性别】男#r【武器】刀或枪#r魔族之子，以庞大身形及天生神力著称。",
-    "夺命妖#r【种族】魔【性别】男#r【武器】刀或幡#r有阴间「夺命杀手」之称。",
-    "虎头怪#r【种族】魔【性别】男#r【武器】棒或枪#r足智多谋，力量与智慧的结合体。",
-    "狐美人#r【种族】魔【性别】女#r【武器】爪或鞭#r天生对动物有着特别的感情。",
-    "骨精灵#r【种族】魔【性别】女#r【武器】棒或剑#r不死白骨吸取天地养分多年所化。",
-    "小蛮妖#r【种族】魔【性别】女#r【武器】钩或刀#r刁蛮任性，性格泼辣。",
-    "神天兵#r【种族】仙【性别】男#r【武器】枪或锤#r昔日殷商守城将，一身殉国千古闻。",
-    "龙战将#r【种族】仙【性别】男#r【武器】棒或爪#r身经百战的天界神将。",
-    "智圣仙#r【种族】仙【性别】男#r【武器】拂尘或剑#r修道多年的神仙。",
-    "舞天姬#r【种族】仙【性别】女#r【武器】飘带或棒#r美貌、优雅而高贵。",
-    "精灵仙#r【种族】仙【性别】女#r【武器】拳套或环#r精灵调皮，爱恶作剧。",
-    "玄剑娥#r【种族】仙【性别】女#r【武器】枪或剑#r神将之后，自小习武。",
-};
-
-std::string DescOf(int shape)
-{
-    if (shape >= 1 && shape <= 18) return kDesc[shape];
-    switch (shape)
-    {
-    case 40: return "飞剑侠#r【种族】人【性别】男#r【武器】剑或拳套#r行走江湖多年，现退隐江湖。";
-    case 41: return "燕山雪#r【种族】人【性别】女#r【武器】剑或刀#r使得一手绝世剑法。";
-    case 42: return "逆天魔#r【种族】魔【性别】男#r【武器】枪或斧#r吸取日月精华，潜心修行千年。";
-    case 43: return "媚灵狐#r【种族】魔【性别】女#r【武器】刀或环#r千年灵狐，吸天地灵气。";
-    case 44: return "武尊神#r【种族】仙【性别】男#r【武器】枪或爪#r天神之子，自幼在天宫勤修仙术。";
-    case 45: return "玄天姬#r【种族】仙【性别】女#r【武器】飘带或环#r云鬓峨峨冰玉骨。";
-    case 50: return "纯阳子#r【种族】人【性别】男#r【武器】扇或书#r风流倜傥一秀才，后因奇遇修行得道。";
-    case 51: return "红拂女#r【种族】人【性别】女#r【武器】鞭或剑#r风尘三侠之一，以女流之身修武入道。";
-    case 52: return "混天魔#r【种族】魔【性别】男#r【武器】刀或斧#r天庭诞生之前就存在的混世魔王。";
-    case 53: return "九尾狐#r【种族】魔【性别】女#r【武器】爪或钩#r狐修千年得一尾，此妖共有九尾。";
-    case 54: return "紫薇神#r【种族】仙【性别】男#r【武器】剑或幡#r北极中天紫薇大帝，斗部诸神之首。";
-    case 55: return "霓裳仙#r【种族】仙【性别】女#r【武器】飘带或灯笼#r玉皇大帝之女，娇柔之状。";
-    case 60: return "猎魂引#r【种族】鬼【性别】男#r【武器】枪或拳套#r生时打猎为生。";
-    case 61: return "无涯子#r【种族】鬼【性别】男#r【武器】幡或书#r生前是容貌俊秀的皇子。";
-    case 62: return "祭剑魂#r【种族】鬼【性别】男#r【武器】刀或剑#r兵器饮血越多，意识越强烈。";
-    case 63: return "夜溪灵#r【种族】鬼【性别】女#r【武器】灯笼或环#r幽冥地府阴阳河中水灯化成的小鬼仙。";
-    case 64: return "幽梦影#r【种族】鬼【性别】女#r【武器】环或飘带#r生于深宅大院，才名四起。";
-    case 65: return "墨衣行#r【种族】鬼【性别】女#r【武器】鞭或钩#r生前是武艺高强的江湖女子。";
-    }
-    return "";
-}
-
 bool LoadWas(Was& w, SDL_Renderer* r, const char* rel)
 {
     return w.Load(r, ResDataPathGbk(rel).c_str());
@@ -99,6 +49,8 @@ void ReincarnWindow::LoadAssets()
     LoadWas(panelBase_, renderer_, "gires4/经典红木/窗口底图/普通界面底.tcp");
     LoadWas(panelFlower_, renderer_, "gires4/经典红木/窗口底图/普通界面花.tcp");
     LoadWas(btnWas_, renderer_, "gires4/经典红木/元件按钮/按钮.tcp");
+    LoadWas(tagWas_, renderer_, "gires4/经典红木/元件按钮/标签.tcp");
+    LoadWas(tagBarWas_, renderer_, "gires4/经典红木/元件按钮/标签栏底图.tcp");
     LoadWas(radioWas_, renderer_, "gires4/经典红木/元件按钮/单选框.tcp");
     LoadWas(selectWas_, renderer_, "gires4/通用/红色选择框56.tcp");
     closeLoaded_ = LoadWas(closeWas_, renderer_, "gires4/经典红木/窗口底图/关闭按钮.tcp");
@@ -157,12 +109,13 @@ void ReincarnWindow::ReloadAvatars()
         if (!f.img) Log("[REINC] 缺头像 %s\n", p);
         faces_.push_back(f);
     }
-    desc_.SetText(DescOf(shape_));
+    desc_.SetText(Reincarn::DescOf(shape_));
 }
 
 int ReincarnWindow::TabAt(int mx, int my) const
 {
-    if (my < windowY + 24 || my >= windowY + 49) return -1;
+    // lua 创建标签按钮：命中框 (x, 24, 80, 41)
+    if (my < windowY + 24 || my >= windowY + 65) return -1;
     for (int i = 0; i < 4; ++i)
     {
         const int x = windowX + 66 + i * 89;
@@ -232,7 +185,7 @@ bool ReincarnWindow::HandleEvent(const SDL_Event& e)
         if (a >= 0 && a < (int)avatars_.size())
         {
             shape_ = avatars_[a];
-            desc_.SetText(DescOf(shape_));
+            desc_.SetText(Reincarn::DescOf(shape_));
             return true;
         }
         if (IsInWindow(x, y)) Activate();
@@ -270,25 +223,38 @@ void ReincarnWindow::DrawPanel()
 
 void ReincarnWindow::DrawTabs()
 {
+    // 标签栏底图 (43,58) 宽 492：lua 转生窗口:初始化 取拉伸图像_宽度('标签栏底图.tcp',492)
+    SDL_Texture* bar = tagBarWas_.GetFrame(0) ? tagBarWas_.GetFrame(0)->tex : nullptr;
+    if (bar)
+        UiDraw::NineSlice(renderer_, bar, tagBarWas_.GetWidth(), tagBarWas_.GetHeight(),
+                          windowX + 43, windowY + 58, 492, tagBarWas_.GetHeight(), 10);
+
     static const char* names[4] = { "人族", "魔族", "仙族", "鬼族" };
+    SDL_Texture* tab = tagWas_.GetFrame(0) ? tagWas_.GetFrame(0)->tex : nullptr;
     for (int i = 0; i < 4; ++i)
     {
         const int x = windowX + 66 + i * 89;
         const int y = windowY + 24;
         const bool on = (race_ == i + 1);
-        if (btnWas_.GetFrame(0))
-        {
-            SDL_Rect src{ 0, 0, btnWas_.GetWidth(), btnWas_.GetHeight() };
-            SDL_Rect dst{ x, y, 80, 25 };
-            UiDraw::Blit(renderer_, btnWas_.GetFrame(0)->tex, &src, &dst);
-        }
+        // lua 转生窗口.lua:134-137 创建标签按钮(..., 80, 25)
+        //   宽 80、命中高 41；选中 标签.tcp 80x41 @ y；未选中 80x32 @ y+6（置中心(0,-6)）
+        //   文字按 41 高框居中并随贴图一起偏移
+        const int drawY = y + (on ? 0 : 6);
+        const int drawH = on ? 41 : 32;
+        if (tab)
+            UiDraw::NineSlice(renderer_, tab, tagWas_.GetWidth(), tagWas_.GetHeight(),
+                              x, drawY, 80, drawH, 10);
         else
-            UiDraw::Fill(renderer_, x, y, 80, 25, on ? 110 : 70, on ? 78 : 52, 40, 235);
+        {
+            UiDraw::Fill(renderer_, x, drawY, 80, drawH, on ? 110 : 70, on ? 78 : 52, 40, 235);
+            UiDraw::Frame(renderer_, x, drawY, 80, drawH, 190, 160, 110);
+        }
         TextStyle st;
-        st.size = 13;
+        st.size = 16;
+        st.bold = true;
         st.align = TextAlign::Center;
-        st.color = on ? SDL_Color{ 255, 235, 150, 255 } : SDL_Color{ 220, 205, 170, 255 };
-        TextRender::Get().DrawIn(names[i], SDL_Rect{ x, y, 80, 25 }, st);
+        st.color = SDL_Color{ 187, 165, 75, 255 };
+        TextRender::Get().DrawIn(names[i], SDL_Rect{ x, drawY, 80, 41 }, st);
     }
 }
 

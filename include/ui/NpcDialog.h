@@ -107,6 +107,7 @@ private:
     void Layout();
     void PickAvatarArea();   // 按屏幕高度选头像区高度（iOS 短横屏 150，其余 350）
     void LayoutMenu();
+    void SyncControlsToRect();
     void LoadAvatar(int avatarId);
     void ReleaseAvatar();
     bool HitLink(int mx, int my, std::string* out) const;
@@ -139,4 +140,10 @@ private:
     std::vector<WasButton*> btnList_;    // 与 items_ 一一对应（命中/状态交给 WasButton）
 
     int clickCount_ = 0;
+
+    // 按住左键拖动对话窗（对齐 lua 窗口拖动）
+    bool dragReady_ = false;
+    bool dragging_ = false;
+    int  dragStartX_ = 0, dragStartY_ = 0;
+    int  dragOffX_ = 0, dragOffY_ = 0;
 };

@@ -95,6 +95,8 @@ SystemWindow::SystemWindow() = default;
 SystemWindow::~SystemWindow()
 {
     checks_.clear();
+    fullscreenCheck_.reset();
+    windowedCheck_.reset();
     closeBtn_.reset();
     quitBtn_.reset();
     quitWas_.Destroy();
@@ -150,9 +152,10 @@ bool SystemWindow::Init(SDL_Renderer* r, RoleInfo* role, int screenW, int screen
                     "gires4/经典红木/窗口底图/关闭按钮.tcp", "", "", 23, 23);
     closeBtn_->OnClick = [this]() { Close(); };
 
-    // 10 个多选按钮（顺序与 lua 表一致）
+    // 11 个多选按钮（顺序与 lua 表一致；「场景特效」是顶部新增项，位置对齐背景图文字）
     struct Item { const char* key; int x, y; };
     static const Item kItems[] = {
+        { "场景特效",         133, 76  },
         { "音乐音量",         133, 109 },
         { "音效音量",         268, 109 },
         { "切磋开关",         133, 181 },
@@ -178,6 +181,18 @@ bool SystemWindow::Init(SDL_Renderer* r, RoleInfo* role, int screenW, int screen
     }
 
     SyncResolutionFromSize(screenW, screenH);
+
+    // 顶部两个互斥单选按钮（全屏模式 / 窗口模式）：
+    //   位置和背景图里的烘焙标签对齐（lua 界面_系统.lua 顶部被注释的两项）。
+    //   它们不是存档里的 设置 项：全屏只影响当前运行，不写 ini，退出重进固定窗口模式。
+    fullscreenCheck_.reset(new MultiSelectButton());
+    if (!fullscreenCheck_->Init(r, MultiSelectButton::Style::Checkbox, "ui/duoxuank.tcp"))
+        return false;
+    fullscreenCheck_->OnToggle = [this](bool on) { OnToggleFullscreen(on); };
+    windowedCheck_.reset(new MultiSelectButton());
+    if (!windowedCheck_->Init(r, MultiSelectButton::Style::Checkbox, "ui/duoxuank.tcp"))
+        return false;
+    windowedCheck_->OnToggle = [this](bool on) { OnToggleWindowed(on); };
 
     // 多开外壳开关（第 11 个多选按钮）：
     //   放在「音效」上方那一行右侧（268, 76）—— 该行左边只有烘焙的「缓存设置」四个字（止于 x≈233），
@@ -407,11 +422,26 @@ void SystemWindow::Layout()
 
     struct Item { int x, y; };
     static const Item kPos[] = {
+        { 133, 76 },
         { 133, 109 }, { 268, 109 }, { 133, 181 }, { 133, 215 }, { 133, 249 },
         { 133, 283 }, { 133, 316 }, { 268, 181 }, { 268, 249 }, { 268, 283 },
     };
-    for (size_t i = 0; i < checks_.size() && i < 10; ++i)
+    for (size_t i = 0; i < checks_.size() && i < 11; ++i)
         checks_[i]->SetBounds(windowX + kPos[i].x, windowY + kPos[i].y, 30, 28);
+
+    // 顶部「全屏模式 / 窗口模式」单选按钮：位置对齐 lua 表里被注释的两项。
+    // 移动端固定全屏且没有「返回 ini 分辨率」的概念，整行不显示（PC 端保持原坐标）。
+    const bool mobile = ui::IsMobileUI();
+    if (fullscreenCheck_)
+    {
+        fullscreenCheck_->SetVisible(!mobile);
+        fullscreenCheck_->SetBounds(windowX + 133, windowY + 43, 30, 28);
+    }
+    if (windowedCheck_)
+    {
+        windowedCheck_->SetVisible(!mobile);
+        windowedCheck_->SetBounds(windowX + 268, windowY + 43, 30, 28);
+    }
 
     // 多开外壳：右下空位（接受组队那一列的下面，分辨率行 350 之上）
     if (launcherCheck_) launcherCheck_->SetBounds(windowX + 268, windowY + 76, 30, 28);
@@ -508,6 +538,8 @@ void SystemWindow::SyncFromSettings()
         IniConfig::ReadInt("gdxy2.ini", "Launcher", "Enable", &launcherEn);
         launcherCheck_->SetSelected(launcherEn != 0, false);
     }
+    // 全屏/窗口单选框：以 SDL 窗口当前实际状态为准（启动后必为窗口模式）
+    SyncDisplayMode();
     ApplyAudio();
 }
 
@@ -540,6 +572,7 @@ void SystemWindow::OnToggleKey(const std::string& key, bool on)
         SetSettingBool(role_, key, on);
     }
     Log("[SYS] 设置 %s = %s\n", key.c_str(), on ? "true" : "false");
+    if (key == "场景特效" && onSceneFx_) onSceneFx_(on);   // 立即加载/停止地图特效动画
     if (role_) RoleSaveData(*role_);      // 对齐 lua __rpc:角色_设置 → 落库
 }
 
@@ -558,6 +591,92 @@ void SystemWindow::OnToggleLauncher(bool on)
         ? (on ? "#Y多开外壳已开启#W（gdxy2.ini [Launcher] Enable = 1），重启客户端生效"
               : "#Y多开外壳已关闭#W（gdxy2.ini [Launcher] Enable = 0），重启客户端生效")
         : "#R写入 gdxy2.ini 失败#W：文件只读或被占用");
+}
+
+void SystemWindow::OnToggleFullscreen(bool on)
+{
+    // 互斥单选：已选中的按钮再点一下不会取消（MultiSelectButton 已把自身切成 false，
+    //   这里恢复 true，不触发切换）；点未选中的才切到全屏。
+    if (!on)
+    {
+        if (fullscreenCheck_) fullscreenCheck_->SetSelected(true, false);
+        return;
+    }
+    if (windowedCheck_) windowedCheck_->SetSelected(false, false);
+    if (fullscreenCheck_) fullscreenCheck_->SetSelected(true, false);
+    ApplyDisplayMode(true);
+}
+
+void SystemWindow::OnToggleWindowed(bool on)
+{
+    if (!on)
+    {
+        if (windowedCheck_) windowedCheck_->SetSelected(true, false);
+        return;
+    }
+    if (fullscreenCheck_) fullscreenCheck_->SetSelected(false, false);
+    if (windowedCheck_) windowedCheck_->SetSelected(true, false);
+    ApplyDisplayMode(false);
+}
+
+void SystemWindow::SyncDisplayMode()
+{
+    const bool isFull = window_ &&
+        (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
+    if (fullscreenCheck_) fullscreenCheck_->SetSelected(isFull, false);
+    if (windowedCheck_)   windowedCheck_->SetSelected(!isFull, false);
+}
+
+void SystemWindow::SetFullscreenModeForTest(bool fullscreen)
+{
+    if (fullscreen) OnToggleFullscreen(true);
+    else            OnToggleWindowed(true);
+}
+
+// 全屏：走无边框桌面全屏（不切换显示器分辨率，画布仍由全局缩放铺满）；
+// 窗口：退出全屏后恢复 gdxy2.ini [Display] Width/Height 保存的当前分辨率。
+// 全屏状态不写 ini / 存档：退出游戏再进固定从窗口模式开始。
+void SystemWindow::ApplyDisplayMode(bool fullscreen)
+{
+    if (!window_)
+    {
+        Log("[SYS] 显示模式=%s 未注入 SDL_Window，跳过\n", fullscreen ? "全屏" : "窗口");
+        SyncDisplayMode();
+        return;
+    }
+
+    if (fullscreen)
+    {
+        if (SDL_SetWindowFullscreen(window_, SDL_WINDOW_FULLSCREEN_DESKTOP) != 0)
+            Log("[SYS] 进入全屏失败: %s\n", SDL_GetError());
+        else
+            Log("[SYS] 显示模式 -> 全屏（桌面全屏，不写配置，下次启动仍为窗口模式）\n");
+        SyncDisplayMode();
+        return;
+    }
+
+    // 先退出全屏；SDL 会恢复进入全屏前的窗口尺寸/位置，下面再按 ini 精确覆盖
+    if ((SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0)
+        SDL_SetWindowFullscreen(window_, 0);
+
+    int w = 0, h = 0;
+    const bool hasW = IniConfig::ReadInt("gdxy2.ini", "Display", "Width",  &w);
+    const bool hasH = IniConfig::ReadInt("gdxy2.ini", "Display", "Height", &h);
+    if (!hasW || !hasH || w <= 0 || h <= 0)
+    {
+        w = kResolutionW[resIndex_];
+        h = kResolutionH[resIndex_];
+    }
+
+    // 与分辨率下拉框同一套改尺寸路径：多开外壳里连壳一起改，单开走 SDL。
+    HWND gameWnd = (HWND)plat::WindowNativeHandle(window_);
+    int res = 0;
+    if (gameWnd) res = JcResizeGameWindowEx(gameWnd, w, h);
+    if (res == 0) res = JcResizeGameWindow(w, h);
+    if (res == 0) SDL_SetWindowSize(window_, w, h);
+    Log("[SYS] 显示模式 -> 窗口，恢复 gdxy2.ini 分辨率 %dx%d（ini 键: W=%d H=%d）\n",
+        w, h, hasW ? 1 : 0, hasH ? 1 : 0);
+    SyncDisplayMode();
 }
 
 void SystemWindow::SetSliderValue(int v)
@@ -615,6 +734,8 @@ void SystemWindow::Render()
     }
 
     for (auto& b : checks_) b->Render();
+    if (fullscreenCheck_) fullscreenCheck_->Render();
+    if (windowedCheck_) windowedCheck_->Render();
     if (launcherCheck_) launcherCheck_->Render();
 
     // 多开外壳标签（背景图没有这块文字，自己画；和 10 个开关同一套字色）
@@ -645,26 +766,33 @@ void SystemWindow::Render()
     }
 
     // ---- 移动端「边距调节」按钮（只有注入回调 = 移动端才画）----
+    //   对齐「退出游戏」/ lua 创建红木中按钮：改用 gires4/经典红木/元件按钮/按钮.tcp
+    //   3 帧 = 常态(0) / 按下(1) / 悬停(2)，先拉伸到 85x26 再按 p1=p2=35 横向拉伸。
     if (mobileRect_.w > 0 && onMobileLayout_)
     {
-        const bool hov = mobileHover_;
-        UiDraw::Fill(r_, mobileRect_.x, mobileRect_.y, mobileRect_.w, mobileRect_.h,
-                     hov ? 96 : 58, hov ? 44 : 26, hov ? 22 : 15, 235);
-
-        const Uint8 er = hov ? 226 : 146;
-        const Uint8 eg = hov ? 196 : 124;
-        const Uint8 eb = hov ? 96  : 58;
-        UiDraw::Fill(r_, mobileRect_.x, mobileRect_.y, mobileRect_.w, 1, er, eg, eb, 255);
-        UiDraw::Fill(r_, mobileRect_.x, mobileRect_.y + mobileRect_.h - 1, mobileRect_.w, 1, er, eg, eb, 255);
-        UiDraw::Fill(r_, mobileRect_.x, mobileRect_.y, 1, mobileRect_.h, er, eg, eb, 255);
-        UiDraw::Fill(r_, mobileRect_.x + mobileRect_.w - 1, mobileRect_.y, 1, mobileRect_.h, er, eg, eb, 255);
+        const int frame = mobileArmed_ ? 1 : (mobileHover_ ? 2 : 0);
+        const WasFrame* mf = quitWas_.GetFrame(frame);
+        if (!mf) mf = quitWas_.GetFrame(0);
+        if (mf && mf->tex)
+        {
+            UiDraw::StretchWidthHeight(r_, mf->tex, mf->width, mf->height,
+                                      mobileRect_.x, mobileRect_.y,
+                                      mobileRect_.w, mobileRect_.h, 35, 35);
+        }
+        else
+        {
+            UiDraw::Fill(r_, mobileRect_.x, mobileRect_.y, mobileRect_.w, mobileRect_.h,
+                         mobileHover_ ? 96 : 58, mobileHover_ ? 44 : 26, mobileHover_ ? 22 : 15, 235);
+            UiDraw::Frame(r_, mobileRect_.x, mobileRect_.y, mobileRect_.w, mobileRect_.h,
+                          146, 124, 58);
+        }
 
         TextStyle mt;
-        mt.size   = 14;
+        mt.size   = 15;
         mt.bold   = true;
         mt.align  = TextAlign::Center;
-        mt.shadow = true;
-        mt.color  = hov ? SDL_Color{ 255, 246, 205, 255 } : SDL_Color{ 240, 224, 170, 255 };
+        mt.shadow = false;
+        mt.color  = SDL_Color{ 187, 165, 75, 255 };   // 红木中按钮文字色 (187,165,75)
         TextRender::Get().DrawIn("边距调节", mobileRect_, mt);
     }
 }
@@ -697,6 +825,8 @@ bool SystemWindow::HandleEvent(const SDL_Event& e)
 
     if (closeBtn_) consumed |= closeBtn_->HandleEventAt(e, mx, my);
     for (auto& b : checks_) consumed |= b->HandleEventAt(e, mx, my);
+    if (fullscreenCheck_) consumed |= fullscreenCheck_->HandleEventAt(e, mx, my);
+    if (windowedCheck_)   consumed |= windowedCheck_->HandleEventAt(e, mx, my);
     if (launcherCheck_) consumed |= launcherCheck_->HandleEventAt(e, mx, my);
 
     // ---- 退出游戏按钮（必须放在下面「窗口内空白左键吃掉」之前）----
@@ -796,6 +926,8 @@ int SystemWindow::HitControl(int mx, int my) const
     if (resBox_.w > 0 && inRect(resBox_)) return 40;
     for (size_t i = 0; i < checks_.size(); ++i)
         if (checks_[i] && checks_[i]->HitTest(mx, my)) return 20 + (int)i;
+    if (fullscreenCheck_ && fullscreenCheck_->HitTest(mx, my)) return 51;
+    if (windowedCheck_   && windowedCheck_->HitTest(mx, my))   return 52;
     if (launcherCheck_ && launcherCheck_->HitTest(mx, my)) return 50;
     if (closeBtn_ && closeBtn_->HitTest(mx, my)) return 30;
     if (inRect(sliderRect_)) return 31;
@@ -818,6 +950,8 @@ void SystemWindow::FireControl(int id)
     if (id == 40) { resOpen_ = !resOpen_; resArm_ = -1; return; }          // 展开/收起下拉框
     if (id >= 60 && id < 60 + kResCount) { SelectResolution(id - 60, true); return; }
     if (id == 50 && launcherCheck_) { OnToggleLauncher(!launcherCheck_->Selected()); return; }
+    if (id == 51 && fullscreenCheck_) { OnToggleFullscreen(!fullscreenCheck_->Selected()); return; }
+    if (id == 52 && windowedCheck_)   { OnToggleWindowed(!windowedCheck_->Selected()); return; }
 }
 
 void SystemWindow::SetSliderValueFromX(int mx)

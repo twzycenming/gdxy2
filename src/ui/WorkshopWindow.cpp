@@ -871,7 +871,7 @@ bool WorkshopWindow::HandleEvent(const SDL_Event& e)
     const int mx = e.button.x, my = e.button.y;
     if (!IsInWindow(mx, my)) return false;
 
-    if (my >= windowY + 17 && my < windowY + 47)
+    if (my >= windowY + 17 && my < windowY + 58)
     {
         if (mx >= windowX + 55 && mx < windowX + 145) { SetTab(0); return true; }
         if (mx >= windowX + 145 && mx < windowX + 235) { SetTab(1); return true; }
@@ -981,24 +981,27 @@ void WorkshopWindow::DrawTabs()
     const char* names[2] = { "炼化装备", "炼器" };
     for (int i = 0; i < 2; ++i)
     {
-        SDL_Rect r{ windowX + 55 + i * 90, windowY + 17, 90, 30 };
+        const bool on = (i == tab_);
+        const int x = windowX + 55 + i * 90;
+        const int y = windowY + 17;
+        // lua 作坊.lua:16/21 创建标签按钮(名称, 55+i*90, 17, 名称, 90)
+        //   宽 90、命中高 41；选中 标签.tcp 90x41 @ y；未选中 90x32 @ y+6（置中心(0,-6)）
+        const int drawY = y + (on ? 0 : 6);
+        const int drawH = on ? 41 : 32;
         if (tab)
-        {
-            if (i != tab_) SDL_SetTextureColorMod(tab, 155, 145, 125);
-            UiDraw::Blit(renderer_, tab, nullptr, &r);
-            SDL_SetTextureColorMod(tab, 255, 255, 255);
-        }
+            UiDraw::NineSlice(renderer_, tab, tabWas_.GetWidth(), tabWas_.GetHeight(),
+                              x, drawY, 90, drawH, 10);
         else
         {
-            UiDraw::Fill(renderer_, r.x, r.y, r.w, r.h, i == tab_ ? 92 : 62, 55, 36, 230);
-            UiDraw::Frame(renderer_, r.x, r.y, r.w, r.h, 190, 160, 110);
+            UiDraw::Fill(renderer_, x, drawY, 90, drawH, on ? 92 : 62, 55, 36, 230);
+            UiDraw::Frame(renderer_, x, drawY, 90, drawH, 190, 160, 110);
         }
         TextStyle st;
-        st.size = 14;
-        st.bold = i == tab_;
+        st.size = 16;
+        st.bold = true;
         st.align = TextAlign::Center;
-        st.color = i == tab_ ? SDL_Color{ 255, 235, 170, 255 } : SDL_Color{ 198, 182, 150, 255 };
-        TextRender::Get().DrawIn(names[i], r, st);
+        st.color = SDL_Color{ 187, 165, 75, 255 };
+        TextRender::Get().DrawIn(names[i], SDL_Rect{ x, drawY, 90, 41 }, st);
     }
 }
 

@@ -38,6 +38,8 @@ std::string CategoryLabel(const std::string& name);
 // 提示左上角的「四字印章框」（lua 物品.lua: 印章 = 四字印章框拉伸 utf8.len(类别)*16+4，
 //   红字 14 号居中）；category 为空不画。贴图跟随渲染器只加载一次。
 void DrawCategoryStamp(SDL_Renderer* renderer, int x, int y, const std::string& category);
+// 退出时在 SDL_DestroyRenderer/SDL_Quit 之前释放印章框静态缓存纹理
+void ShutdownCategoryStamp();
 
 // 只计算提示框高度（宽固定 310，高 = 文本行数 + 最小 160），不算位置
 int MeasureHeight(const std::string& desc, const std::string& attr, bool noTrade = false);

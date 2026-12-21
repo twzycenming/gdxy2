@@ -251,6 +251,8 @@ static void gdxy2_boot_prepare_assets(void)
     //   ExtractAssetTree 抽不到；打包时用 assets\*.was 单独塞进 apk，这里单独补一层。
     const int nroot = ExtractAssetDir(apk, "assets", dir + "/assets");
     BOOT_LOG("[boot] assets 根级文件落地 %d 个 -> %s/assets", nroot, dir.c_str());
+    // 地图装饰索引和 npk 已统一放在 assets/data/npk，随后台 assets/data 整树解压一起落到
+    // <私有目录>/assets/data/npk，不需要再单独同步抽一遍。
     BOOT_LOG("[boot] apk=%s  数据表落地 %d 个 -> %s/data/tables", apk.c_str(), n, dir.c_str());
 
     // 先报一次可用空间：手机上解压要额外 2 GB，空间不够会一路「写不进」，

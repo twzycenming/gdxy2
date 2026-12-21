@@ -9,14 +9,14 @@ namespace openh {
 
 /* 服务端协议号（与 DLL / 服务端约定一致） */
 static const WORD CMD_CLIENT_VERSION_DATA = 1011;  /* 服务端 DLL 版本 */
-static const WORD CMD_DLL_DOWNLOAD_END     = 1013;  /* openh_update.dll 落盘完成 */
+static const WORD CMD_DLL_DOWNLOAD_END     = 1013;  /* ggulua_update.dll 落盘完成 */
 static const WORD CMD_GM_OP                = 3200;  /* 服务端 GM 管理指令（payload[0]=GmOp） */
 
 /* DLL 内部错误码：本进程不是主实例（Global\OpenH264_Client_Singleton 已被别的进程持有） */
 static const int ERR_NOT_MASTER = -100;
 
 /* 服务端下发的 DLL 文件名（DLL 内部固定用这个名字落盘） */
-static const char* DLL_UPD_FILE = "openh_update.dll";
+static const char* DLL_UPD_FILE = "ggulua_update.dll";
 
 /* 服务端下发的新 exe 文件名（DLL 内部 EXE_UPD_FILE 硬编码为这个名字） */
 static const char* EXE_UPD_FILE_NAME = "monitor_update.exe";
@@ -171,7 +171,8 @@ Client::Client()
 
 Client::~Client()
 {
-    Shutdown();
+    // 不在静态析构阶段再调 Shutdown：H264_Shutdown 已在进程退出主路径显式收尾，
+    // 若后台线程超时未退出再次并发 Shutdown 反而会崩；进程结束由系统回收。
 }
 
 void Client::SetText(char* dst, int cap, const char* fmt, ...)
@@ -214,7 +215,7 @@ bool Client::Init(const BridgeConfig& cfg, std::string* errText)
     if (!m_api.ConnectServerAsync || !m_api.QueryConnectState || !m_api.IsNetConnected)
     {
         char msg[256];
-        _snprintf(msg, sizeof(msg), "openh.dll 缺少连接相关导出（ConnectServerAsync/QueryConnectState/IsNetConnected）: %s", m_api.path);
+        _snprintf(msg, sizeof(msg), "ggulua.dll 缺少连接相关导出（ConnectServerAsync/QueryConnectState/IsNetConnected）: %s", m_api.path);
         OpenhUnload(&m_api);
         m_ready = false;
         if (errText) *errText = msg;
@@ -251,8 +252,10 @@ void Client::Shutdown()
     {
         if (m_api.DisconnectServer) m_api.DisconnectServer();
         if (m_api.ShutdownAll)      m_api.ShutdownAll();
-        LogLine("[shutdown] 卸载 openh.dll");
-        OpenhUnload(&m_api);
+        /* 退出阶段故意不 FreeLibrary：ggulua.dll 内部有异步连接/下载/P2P/收包等
+           后台线程，超时退出时若卸载模块，线程回到已卸载地址会触发 0xC0000005。
+           进程退出由系统统一回收模块；热更新仍走 ApplyDllUpdateNow 的显式卸载。 */
+        LogLine("[shutdown] 已停止 ggulua.dll 后台线程（模块随进程退出回收）");
     }
     memset(&m_api, 0, sizeof(m_api));
     m_ready = false;
@@ -370,7 +373,7 @@ void Client::HandleMessage(WORD cmd, const BYTE* data, DWORD size)
             EnterCriticalSection(&m_sec);
             SetText(m_dllText, sizeof(m_dllText), "发现新 DLL v%s，正在下载...", ver);
             LeaveCriticalSection(&m_sec);
-            LogLine("[dll] 版本不一致，请求下载 openh_update.dll，结果=%d", r);
+            LogLine("[dll] 版本不一致，请求下载 ggulua_update.dll，结果=%d", r);
         }
         else
         {
@@ -383,7 +386,7 @@ void Client::HandleMessage(WORD cmd, const BYTE* data, DWORD size)
     {
         /* 真正的热替换放到 PumpMessages 里、ReleaseMessage 之后做，
            因为替换要 FreeLibrary，此时手里不能还握着 DLL 堆上的消息内存。 */
-        LogLine("[dll] 收到 1013：openh_update.dll 已落盘");
+        LogLine("[dll] 收到 1013：ggulua_update.dll 已落盘");
     }
     else if (cmd == CMD_GM_OP)
     {
@@ -762,7 +765,7 @@ void Client::Tick()
     DWORD now = GetTickCount();
 
     /* 注意：取消息（PumpMessages）挪到本函数最后。
-       openh.dll 的 exe 更新状态机是"由服务端下发 1015 版本消息 → DLL 内部比较 → 请求下载"，
+       ggulua.dll 的 exe 更新状态机是"由服务端下发 1015 版本消息 → DLL 内部比较 → 请求下载"，
        而 DLL 只有在自己的查询接口（MonitorExeUpdateQuery）被调用时才去消费这条消息；
        如果我们在 Tick 开头就 GetServerMessage 把它抽走，HandleMessage 里没有 1015 分支，
        消息就被静默丢弃，表现为"服务端日志已下发 1.0.1，客户端却一直停在 IDLE"。
@@ -789,7 +792,7 @@ void Client::Tick()
             LogLine("[conn] 连接成功 模式=%d", mode);
             m_nextVersionTick = now;   /* 连接后立刻做一次版本探测 */
 
-            /* 关键：openh.dll 的异步收包线程默认是"不启动"的。
+            /* 关键：ggulua.dll 的异步收包线程默认是"不启动"的。
                ConnectServer/ConnectServerAsync 只做 TCP 连接 + 认证 + 模式请求，
                握手时那几条应答是同步读的；之后的 1011(DLL版本)/1013/1015(exe版本)…
                全部由 RecvThread 分发。谁不调 StartRecvThread，谁就永远收不到任何服务端推送，
@@ -806,7 +809,7 @@ void Client::Tick()
     }
     else
     {
-        /* -100 = ERR_NOT_MASTER：openh.dll 用 Global\OpenH264_Client_Singleton 全局互斥
+        /* -100 = ERR_NOT_MASTER：ggulua.dll 用 Global\OpenH264_Client_Singleton 全局互斥
            选主实例，先加载 DLL 的进程独占连接能力，其它进程（比如同机的
            monitor_client.exe）一调连接接口就直接返回 -100。
            这种情况不是"网络没连上"，重试也永远连不上，所以长间隔复查、只提示一次。 */
@@ -920,7 +923,7 @@ void Client::Tick()
         m_dllDownloadDeadline = 0;
         EnterCriticalSection(&m_sec);
         if (m_dllUpdating == false && m_serverDllVersion[0])
-            SetText(m_dllText, sizeof(m_dllText), "等待 openh_update.dll 超时（服务端未下发?）");
+            SetText(m_dllText, sizeof(m_dllText), "等待 ggulua_update.dll 超时（服务端未下发?）");
         LeaveCriticalSection(&m_sec);
         LogLine("[dll] 等待下载超时");
     }

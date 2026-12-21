@@ -510,6 +510,12 @@ Was& StampWas(SDL_Renderer* r)
 {
     static Was  was;
     static SDL_Renderer* cur = nullptr;
+    if (!r)
+    {
+        was.Destroy();
+        cur = nullptr;
+        return was;
+    }
     if (cur != r)
     {
         was.Destroy();
@@ -528,6 +534,11 @@ Was& StampWas(SDL_Renderer* r)
     return was;
 }
 } // namespace
+
+void ShutdownCategoryStamp()
+{
+    StampWas(nullptr);
+}
 
 void DrawCategoryStamp(SDL_Renderer* renderer, int x, int y, const std::string& category)
 {

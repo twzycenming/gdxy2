@@ -21,6 +21,7 @@ struct DtsjzCircle
     int  targetY;     // 第5项：目标地图 y（格），-1 = 不指定落点
     bool show;        // 第6项：显示=true/false，false 的圈不画也不触发
     int  param;       // 第7项：参数=0（保留字段）
+    int  sourceIndex = -1;  // 来自 MapJumpTable（MapJumpData.dat / inc原文件）的行号；-1=非表内
 };
 
 class DtsjzConfig

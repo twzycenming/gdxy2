@@ -3,8 +3,10 @@
 //  ---------------------------------------------------------------------------
 //  移动端资源增量更新：POSIX socket 实现的 openh 9527 协议子集。
 //
-//  协议（从 src/h264/client/openh_Client_socket.cpp 移植，字节级一致）：
-//    帧 = [u32 大端 总长 = 2 + payloadLen][u16 大端 cmd][payload 逐字节 XOR 0x5A]
+//  控制通道协议（与 PC 端 ggulua.dll 保持一致，Layer 2 加密）：
+//    握手：X25519 临时密钥交换 + Ed25519 服务端身份验签（客户端内置固定公钥）
+//    帧 = [u32 大端 sealedLen][XSalsa20-Poly1305(cmd_be16 + payload)]
+//    sealedLen = 2 + payloadLen + 16（认证标签）
 //    1003 CMD_AUTH         payload=验证码            → 1004 认证通过 / 1005 失败
 //    1006 CMD_LOGIN        payload="key=value\n..."  （服务端只记录，不回包）
 //    1001 CMD_GET_MODE     payload 空                → 1002 + 1 字节 ASCII 模式
@@ -19,7 +21,7 @@
 //    请求的文件不存在 → 8101 带 fileSize=0，不会断连
 //    连上后不发 1001/1014 直接 8100 也认，但按真实时序发更稳
 //
-//  只在安卓 / iOS 下编译。PC 端这套是关的（PC 走 openh.dll），
+//  只在安卓 / iOS 下编译。PC 端这套是关的（PC 走 ggulua.dll），
 //  所以 PC 编译时整个文件只有一个 Supported()=false 的空壳。
 // ===========================================================================
 
@@ -55,11 +57,14 @@
 #include <atomic>
 #include <pthread.h>
 
+#include "core/wire_crypto.h"
+
 #if defined(__ANDROID__)
 #include <android/log.h>
 #include <sys/system_properties.h>
 #include <jni.h>
 #include <SDL2/SDL_system.h>        // SDL_AndroidGetJNIEnv / SDL_AndroidGetActivity
+#include <zlib.h>                   // Android.mk 已链接 -lz，用于校验下载到的 APK 内 AndroidManifest.xml
 #define UPD_LOG(...) __android_log_print(ANDROID_LOG_INFO, "gdxy2upd", __VA_ARGS__)
 #else
 #define UPD_LOG(...) do { fprintf(stderr, "[gdxy2upd] "); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } while (0)
@@ -132,8 +137,6 @@ const uint16_t CMD_DL_REQ        = 8100;
 const uint16_t CMD_DL_BEGIN      = 8101;
 const uint16_t CMD_DL_DATA       = 8102;
 const uint16_t CMD_DL_END        = 8103;
-
-const unsigned char kXor = 0x5A;
 
 #pragma pack(push, 1)
 struct GameDlReq
@@ -383,58 +386,18 @@ bool RecvAll(int fd, void* data, size_t len, int timeoutMs)
     return true;
 }
 
-bool SendPkt(int fd, uint16_t cmd, const void* payload, uint32_t payloadLen)
-{
-    uint32_t total = 2 + payloadLen;
-    unsigned char head[6];
-    head[0] = (unsigned char)(total >> 24);
-    head[1] = (unsigned char)(total >> 16);
-    head[2] = (unsigned char)(total >> 8);
-    head[3] = (unsigned char)(total);
-    head[4] = (unsigned char)(cmd >> 8);
-    head[5] = (unsigned char)(cmd);
+class Session;
 
-    if (!SendAll(fd, head, sizeof(head))) return false;
-    if (payloadLen == 0) return true;
-
-    std::vector<unsigned char> tmp(payloadLen);
-    const unsigned char* src = (const unsigned char*)payload;
-    for (uint32_t i = 0; i < payloadLen; ++i) tmp[i] = (unsigned char)(src[i] ^ kXor);
-    return SendAll(fd, tmp.data(), tmp.size());
-}
-
-// 收一个完整帧。任何一帧开始收以后单帧超时，避免半包把连接吊死。
-bool RecvPkt(int fd, uint16_t* cmd, std::vector<unsigned char>* payload, int idleMs)
-{
-    unsigned char head[4];
-    if (!RecvAll(fd, head, 4, idleMs)) return false;
-
-    uint32_t total = ((uint32_t)head[0] << 24) | ((uint32_t)head[1] << 16)
-                   | ((uint32_t)head[2] << 8)  | (uint32_t)head[3];
-    if (total < 2 || total > 65538) return false;
-
-    unsigned char ch[2];
-    if (!RecvAll(fd, ch, 2, 8000)) return false;
-    *cmd = (uint16_t)(((uint16_t)ch[0] << 8) | ch[1]);
-
-    uint32_t n = total - 2;
-    payload->clear();
-    if (n > 0)
-    {
-        payload->resize(n);
-        if (!RecvAll(fd, payload->data(), n, 8000)) return false;
-        for (uint32_t i = 0; i < n; ++i) (*payload)[i] ^= kXor;
-    }
-    return true;
-}
+bool SendPkt(Session& s, uint16_t cmd, const void* payload, uint32_t payloadLen);
+bool RecvPkt(Session& s, uint16_t* cmd, std::vector<unsigned char>* payload, int idleMs);
 
 // ---------------------------------------------------------------------------
-//  会话：连上 → 认证 → 登录
+//  会话：连上 → 加密握手 → 认证 → 登录
 // ---------------------------------------------------------------------------
 class Session
 {
 public:
-    Session() : fd_(-1) {}
+    Session() : fd_(-1) { memset(&wire_, 0, sizeof(wire_)); }
     ~Session() { Close(); }
 
     bool Open(const std::string& host, unsigned short port,
@@ -443,10 +406,20 @@ public:
         fd_ = ConnectTo(host, port, 6000);
         if (fd_ < 0) return false;
 
+        // Layer 2：先做 X25519 + Ed25519 验签握手，失败直接断开，不兼容旧版明文/XOR 服务端
+        char hsErr[128] = {0};
+        if (!wire_client_handshake(fd_, g_wire_server_public_key, &wire_, hsErr, sizeof(hsErr)))
+        {
+            UPD_LOG("控制通道加密握手失败：%s", hsErr);
+            Close();
+            return false;
+        }
+        UPD_LOG("控制通道加密握手成功：X25519+Ed25519 验签，XSalsa20-Poly1305");
+
         // 1003 认证
-        if (!SendPkt(fd_, CMD_AUTH, yzm.data(), (uint32_t)yzm.size())) return false;
+        if (!SendPkt(*this, CMD_AUTH, yzm.data(), (uint32_t)yzm.size())) return false;
         uint16_t cmd = 0;
-        if (!RecvPkt(fd_, &cmd, &buf_, 8000)) return false;
+        if (!RecvPkt(*this, &cmd, &buf_, 8000)) return false;
         if (cmd != CMD_AUTH_OK) return false;
 
         // 1006 登录（服务端只做记录，不回包）
@@ -467,14 +440,14 @@ public:
                  "is_admin=no\n"
                  "exe_version=%s\n",
                  account.c_str(), password.c_str(), AppVersion());
-        if (!SendPkt(fd_, CMD_LOGIN, info, (uint32_t)strlen(info))) return false;
+        if (!SendPkt(*this, CMD_LOGIN, info, (uint32_t)strlen(info))) return false;
 
         // 1001 要一次模式：服务端处理 8100 之前按正常时序走一遍更稳
-        if (SendPkt(fd_, CMD_GET_MODE, nullptr, 0))
+        if (SendPkt(*this, CMD_GET_MODE, nullptr, 0))
         {
             for (int i = 0; i < 8; ++i)
             {
-                if (!RecvPkt(fd_, &cmd, &buf_, 6000)) break;
+                if (!RecvPkt(*this, &cmd, &buf_, 6000)) break;
                 if (cmd == CMD_MODE_RESULT) break;
             }
         }
@@ -506,7 +479,7 @@ public:
             if (r > 0 && FD_ISSET(fd_, &rset))
             {
                 uint16_t cmd = 0;
-                if (!RecvPkt(fd_, &cmd, &buf_, 3000))
+                if (!RecvPkt(*this, &cmd, &buf_, 3000))
                 {
                     Close();
                     break;
@@ -519,6 +492,7 @@ public:
 
     void Close()
     {
+        wire_session_clear(&wire_);
         if (fd_ >= 0)
         {
             ::shutdown(fd_, SHUT_RDWR);
@@ -530,6 +504,7 @@ public:
     bool Alive() const { return fd_ >= 0; }
 
     int fd() const { return fd_; }
+    WireSession* wire() { return &wire_; }
     std::vector<unsigned char>& buf() { return buf_; }
     void Touch() { lastRecv_ = NowMs(); }
 
@@ -546,7 +521,7 @@ public:
         int64_t now = NowMs();
         if (now - lastSend_ >= 30000)
         {
-            SendPkt(fd_, CMD_HEARTBEAT, nullptr, 0);
+            SendPkt(*this, CMD_HEARTBEAT, nullptr, 0);
             lastSend_ = now;
         }
     }
@@ -556,7 +531,7 @@ public:
     {
         if (cmd == CMD_HEARTBEAT)
         {
-            SendPkt(fd_, CMD_HEARTBEAT_ACK, nullptr, 0);
+            SendPkt(*this, CMD_HEARTBEAT_ACK, nullptr, 0);
             lastRecv_ = NowMs();
             return true;
         }
@@ -572,10 +547,80 @@ public:
 
 private:
     int fd_;
+    WireSession wire_;
     std::vector<unsigned char> buf_;
     int64_t lastRecv_ = 0;
     int64_t lastSend_ = 0;
 };
+
+// ---------------------------------------------------------------------------
+//  加密控制包收发（线上格式与服务端 wire_seal_packet 完全一致）
+// ---------------------------------------------------------------------------
+bool SendPkt(Session& s, uint16_t cmd, const void* payload, uint32_t payloadLen)
+{
+    if (!s.Alive()) return false;
+    if (payloadLen > 0 && !payload) return false;
+
+    const uint32_t plainLen = 2 + payloadLen;
+    const uint32_t sealedLen = wire_sealed_len(plainLen);
+
+    std::vector<unsigned char> plain(plainLen);
+    plain[0] = (unsigned char)(cmd >> 8);
+    plain[1] = (unsigned char)(cmd & 0xFF);
+    if (payloadLen > 0)
+        memcpy(plain.data() + 2, payload, payloadLen);
+
+    std::vector<unsigned char> sealed(sealedLen);
+    if (wire_seal_packet(s.wire(), plain.data(), plainLen, sealed.data(), sealedLen) != 0)
+        return false;
+
+    unsigned char head[4] = {
+        (unsigned char)(sealedLen >> 24),
+        (unsigned char)(sealedLen >> 16),
+        (unsigned char)(sealedLen >> 8),
+        (unsigned char)(sealedLen)
+    };
+    if (!SendAll(s.fd(), head, sizeof(head))) return false;
+    return SendAll(s.fd(), sealed.data(), sealed.size());
+}
+
+// 收一个完整加密帧。任何一帧开始收以后单帧超时，避免半包把连接吊死。
+bool RecvPkt(Session& s, uint16_t* cmd, std::vector<unsigned char>* payload, int idleMs)
+{
+    if (!s.Alive()) return false;
+
+    unsigned char head[4];
+    if (!RecvAll(s.fd(), head, 4, idleMs)) return false;
+
+    const uint32_t sealedLen = ((uint32_t)head[0] << 24) | ((uint32_t)head[1] << 16)
+                             | ((uint32_t)head[2] << 8)  | (uint32_t)head[3];
+    // 最小 2 字节 cmd + 16 字节认证标签；上限与服务端单包上限一致（1 MB payload）
+    if (sealedLen < (uint32_t)(WIRE_TAG_BYTES + 2) ||
+        sealedLen > (1024u * 1024u + 2u + WIRE_TAG_BYTES))
+        return false;
+
+    std::vector<unsigned char> sealed(sealedLen);
+    if (!RecvAll(s.fd(), sealed.data(), sealedLen, 8000)) return false;
+
+    const uint32_t plainLen = sealedLen - WIRE_TAG_BYTES;
+    std::vector<unsigned char> plain(plainLen);
+    if (wire_open_packet(s.wire(), sealed.data(), sealedLen, plain.data(), plainLen) != 0)
+    {
+        UPD_LOG("控制包完整性/解密校验失败（数据被篡改或密钥不同步），断开连接");
+        s.Close();
+        return false;
+    }
+
+    if (cmd)
+        *cmd = (uint16_t)(((uint16_t)plain[0] << 8) | plain[1]);
+    if (payload)
+    {
+        payload->clear();
+        if (plainLen > 2)
+            payload->assign(plain.begin() + 2, plain.end());
+    }
+    return true;
+}
 
 // ---------------------------------------------------------------------------
 //  清单
@@ -643,8 +688,6 @@ enum DlResult { DL_OK = 0, DL_MISSING, DL_IOERR, DL_NETER};
 DlResult DownloadOne(Session& s, const Entry& e, const std::string& destPath,
                      uint64_t* doneBytes, uint64_t totalBytes)
 {
-    const int fd = s.fd();
-
     // 断点续传：本地已有多少就从多少开始
     uint64_t resume = FileSizeOf(destPath);
     if (resume == UINT64_MAX) resume = 0;
@@ -656,7 +699,7 @@ DlResult DownloadOne(Session& s, const Entry& e, const std::string& destPath,
     req.resumeOffset = resume;
     strncpy(req.fileName, e.remote.c_str(), sizeof(req.fileName) - 1);
 
-    if (!SendPkt(fd, CMD_DL_REQ, &req, sizeof(req))) return DL_NETER;
+    if (!SendPkt(s, CMD_DL_REQ, &req, sizeof(req))) return DL_NETER;
 
     // 等 8101
     uint64_t serverSize = 0;
@@ -665,7 +708,7 @@ DlResult DownloadOne(Session& s, const Entry& e, const std::string& destPath,
     uint16_t cmd = 0;
     for (int guard = 0; guard < 200 && !gotBegin; ++guard)
     {
-        if (!RecvPkt(fd, &cmd, &s.buf(), 15000)) return DL_NETER;
+        if (!RecvPkt(s, &cmd, &s.buf(), 15000)) return DL_NETER;
         s.Touch();
         if (cmd == CMD_DL_BEGIN)
         {
@@ -705,7 +748,7 @@ DlResult DownloadOne(Session& s, const Entry& e, const std::string& destPath,
     {
         s.Pump();
         if (s.TimedOut()) break;
-        if (!RecvPkt(fd, &cmd, &s.buf(), 30000)) break;
+        if (!RecvPkt(s, &cmd, &s.buf(), 30000)) break;
         s.Touch();
 
         if (cmd == CMD_DL_DATA)
@@ -910,6 +953,331 @@ void ResourcePhase(Session& s, const std::string& root)
 
 #if defined(__ANDROID__)
 // ---------------------------------------------------------------------------
+//  APK 有效性校验：防止历史遗留的坏包 / 半截包 / 旧版本包被 apk_done.txt 缓存后永久复用
+//  校验三层：ZIP 结构完整 → 解出 AndroidManifest.xml → 包名和 versionName 与服务端版本一致
+// ---------------------------------------------------------------------------
+static uint16_t ApkLe16(const unsigned char* p)
+{
+    return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
+}
+
+static uint32_t ApkLe32(const unsigned char* p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static std::string ApkUtf16ToUtf8(const unsigned char* p, size_t chars)
+{
+    std::string out;
+    out.reserve(chars);
+    for (size_t i = 0; i < chars; ++i)
+    {
+        uint16_t c = ApkLe16(p + i * 2);
+        if (c < 0x80) out.push_back((char)c);
+        else if (c < 0x800)
+        {
+            out.push_back((char)(0xC0 | (c >> 6)));
+            out.push_back((char)(0x80 | (c & 0x3F)));
+        }
+        else
+        {
+            out.push_back((char)(0xE0 | (c >> 12)));
+            out.push_back((char)(0x80 | ((c >> 6) & 0x3F)));
+            out.push_back((char)(0x80 | (c & 0x3F)));
+        }
+    }
+    return out;
+}
+
+static bool ApkExtractManifest(const std::string& apkPath, std::string& manifest, std::string& why)
+{
+    std::string data;
+    if (!ReadWholeFile(apkPath, data) || data.size() < 1024)
+    {
+        why = "文件读不到或过小";
+        return false;
+    }
+    const unsigned char* p = (const unsigned char*)data.data();
+    const size_t n = data.size();
+
+    // 1) 找 ZIP EOCD（中央目录结束标记）
+    size_t eocd = (size_t)-1;
+    const size_t minPos = (n > 65557) ? (n - 65557) : 0;
+    for (size_t pos = n - 22; ; --pos)
+    {
+        if (p[pos] == 0x50 && p[pos + 1] == 0x4B && p[pos + 2] == 0x05 && p[pos + 3] == 0x06)
+        {
+            eocd = pos;
+            break;
+        }
+        if (pos == minPos) break;
+    }
+    if (eocd == (size_t)-1)
+    {
+        why = "ZIP 结束标记缺失（下载不完整或不是 APK）";
+        return false;
+    }
+    const uint16_t commentLen = ApkLe16(p + eocd + 20);
+    if (eocd + 22 + (size_t)commentLen > n)
+    {
+        why = "ZIP 结尾长度异常";
+        return false;
+    }
+    const uint32_t totalEntries = ApkLe16(p + eocd + 10);
+    const uint32_t cdSize = ApkLe32(p + eocd + 12);
+    const uint32_t cdOff  = ApkLe32(p + eocd + 16);
+    if ((uint64_t)cdOff + (uint64_t)cdSize > (uint64_t)n || totalEntries == 0)
+    {
+        why = "ZIP 中央目录超出文件范围";
+        return false;
+    }
+
+    // 2) 在中央目录里找 AndroidManifest.xml
+    bool found = false;
+    uint16_t method = 0;
+    uint32_t compSize = 0, uncompSize = 0, localOff = 0;
+    size_t pos = cdOff;
+    for (uint32_t i = 0; i < totalEntries; ++i)
+    {
+        if (pos + 46 > n || ApkLe32(p + pos) != 0x02014B50u)
+        {
+            why = "ZIP 中央目录条目损坏";
+            return false;
+        }
+        const uint16_t nameLen    = ApkLe16(p + pos + 28);
+        const uint16_t extraLen   = ApkLe16(p + pos + 30);
+        const uint16_t cmtLen     = ApkLe16(p + pos + 32);
+        if (pos + 46 + (size_t)nameLen + extraLen + cmtLen > n)
+        {
+            why = "ZIP 文件名区域越界";
+            return false;
+        }
+        const std::string name((const char*)p + pos + 46, nameLen);
+        if (name == "AndroidManifest.xml")
+        {
+            method     = ApkLe16(p + pos + 10);
+            compSize   = ApkLe32(p + pos + 20);
+            uncompSize = ApkLe32(p + pos + 24);
+            localOff   = ApkLe32(p + pos + 42);
+            found = true;
+            break;
+        }
+        pos += 46 + (size_t)nameLen + extraLen + cmtLen;
+    }
+    if (!found)
+    {
+        why = "APK 内缺少 AndroidManifest.xml";
+        return false;
+    }
+
+    // 3) 定位本地文件头，解压 AndroidManifest.xml
+    if (localOff + 30 > n || ApkLe32(p + localOff) != 0x04034B50u)
+    {
+        why = "ZIP 本地文件头损坏";
+        return false;
+    }
+    const uint16_t lNameLen  = ApkLe16(p + localOff + 26);
+    const uint16_t lExtraLen = ApkLe16(p + localOff + 28);
+    const size_t dataOff = (size_t)localOff + 30 + lNameLen + lExtraLen;
+    if (dataOff + compSize > n || compSize == 0 || uncompSize == 0 || uncompSize > 4 * 1024 * 1024)
+    {
+        why = "AndroidManifest.xml 数据范围异常";
+        return false;
+    }
+
+    if (method == 0)   // stored
+    {
+        manifest.assign((const char*)p + dataOff, compSize);
+    }
+    else if (method == 8)   // deflate（raw）
+    {
+        manifest.resize(uncompSize);
+        z_stream zs;
+        memset(&zs, 0, sizeof(zs));
+        if (inflateInit2(&zs, -MAX_WBITS) != Z_OK)
+        {
+            why = "zlib 初始化失败";
+            return false;
+        }
+        zs.next_in = (Bytef*)(p + dataOff);
+        zs.avail_in = compSize;
+        zs.next_out = (Bytef*)&manifest[0];
+        zs.avail_out = uncompSize;
+        int zr = inflate(&zs, Z_FINISH);
+        const uLong total = zs.total_out;
+        inflateEnd(&zs);
+        if (zr != Z_STREAM_END || total != uncompSize)
+        {
+            why = "AndroidManifest.xml 解压失败";
+            return false;
+        }
+    }
+    else
+    {
+        why = "AndroidManifest.xml 压缩方式不支持";
+        return false;
+    }
+    return true;
+}
+
+static bool ApkParseManifestXml(const std::string& xml, std::string& pkg, std::string& verName, std::string& why)
+{
+    if (xml.size() < 8)
+    {
+        why = "AndroidManifest.xml 过短";
+        return false;
+    }
+    const unsigned char* p = (const unsigned char*)xml.data();
+    const size_t n = xml.size();
+    if (ApkLe16(p) != 0x0003)
+    {
+        why = "AndroidManifest.xml 不是二进制 XML";
+        return false;
+    }
+    const uint16_t rootHdr = ApkLe16(p + 2);
+    const uint32_t total = ApkLe32(p + 4);
+    if (rootHdr < 8 || total > n)
+    {
+        why = "AndroidManifest.xml 头损坏";
+        return false;
+    }
+
+    std::vector<std::string> pool;
+    size_t pos = rootHdr;
+    while (pos + 8 <= n && pos + 8 <= total)
+    {
+        const uint16_t type = ApkLe16(p + pos);
+        const uint16_t hsz  = ApkLe16(p + pos + 2);
+        const uint32_t csz  = ApkLe32(p + pos + 4);
+        if (csz < 8 || hsz < 8 || hsz > csz || pos + csz > n)
+        {
+            why = "AndroidManifest 数据块损坏";
+            return false;
+        }
+        if (type == 0x0001)   // RES_STRING_POOL_TYPE
+        {
+            if (csz < 28) { why = "字符串池过短"; return false; }
+            const uint32_t strCount    = ApkLe32(p + pos + 8);
+            const uint32_t flags       = ApkLe32(p + pos + 16);
+            const uint32_t stringsStart= ApkLe32(p + pos + 20);
+            if (strCount > 100000 || (uint64_t)hsz + (uint64_t)strCount * 4 > csz)
+            {
+                why = "字符串池索引越界";
+                return false;
+            }
+            const bool utf8 = (flags & 0x100u) != 0;
+            pool.clear();
+            pool.reserve(strCount);
+            const size_t chunkEnd = pos + csz;
+            for (uint32_t i = 0; i < strCount; ++i)
+            {
+                const uint32_t off = ApkLe32(p + pos + hsz + (size_t)i * 4);
+                size_t q = pos + stringsStart + off;
+                if (q >= chunkEnd) { pool.push_back(std::string()); continue; }
+                if (utf8)
+                {
+                    auto len8 = [&](size_t& at) -> uint32_t {
+                        if (at >= chunkEnd) return 0;
+                        uint8_t a = p[at++];
+                        if (a & 0x80)
+                        {
+                            if (at >= chunkEnd) return 0;
+                            return ((uint32_t)(a & 0x7F) << 8) | p[at++];
+                        }
+                        return a;
+                    };
+                    (void)len8(q);   // utf16 长度
+                    uint32_t byteLen = len8(q);
+                    if (q + byteLen > chunkEnd) byteLen = (uint32_t)(chunkEnd > q ? chunkEnd - q : 0);
+                    pool.push_back(std::string((const char*)p + q, byteLen));
+                }
+                else
+                {
+                    auto len16 = [&](size_t& at) -> uint32_t {
+                        if (at + 2 > chunkEnd) { at = chunkEnd; return 0; }
+                        uint16_t a = ApkLe16(p + at); at += 2;
+                        if (a & 0x8000)
+                        {
+                            if (at + 2 > chunkEnd) { at = chunkEnd; return 0; }
+                            uint16_t b = ApkLe16(p + at); at += 2;
+                            return ((uint32_t)(a & 0x7FFF) << 16) | b;
+                        }
+                        return a;
+                    };
+                    uint32_t chars = len16(q);
+                    if (q + (size_t)chars * 2 > chunkEnd)
+                        chars = (uint32_t)((chunkEnd > q) ? (chunkEnd - q) / 2 : 0);
+                    pool.push_back(ApkUtf16ToUtf8(p + q, chars));
+                }
+            }
+        }
+        else if (type == 0x0102)   // RES_XML_START_ELEMENT_TYPE
+        {
+            const size_t ext = pos + hsz;
+            if (ext + 20 > pos + csz)
+            {
+                why = "AndroidManifest 元素头越界";
+                return false;
+            }
+            const uint32_t nameIdx = ApkLe32(p + ext + 4);
+            if (nameIdx < pool.size() && pool[nameIdx] == "manifest")
+            {
+                const uint16_t attrStart = ApkLe16(p + ext + 8);
+                uint16_t attrSize  = ApkLe16(p + ext + 10);
+                const uint16_t attrCount = ApkLe16(p + ext + 12);
+                if (attrSize < 20) attrSize = 20;
+                const size_t attrBase = ext + attrStart;
+                for (uint16_t i = 0; i < attrCount; ++i)
+                {
+                    const size_t a = attrBase + (size_t)i * attrSize;
+                    if (a + 20 > pos + csz) break;
+                    const uint32_t an  = ApkLe32(p + a + 4);
+                    const uint32_t raw = ApkLe32(p + a + 8);
+                    const uint8_t dtype = p[a + 15];
+                    const uint32_t data = ApkLe32(p + a + 16);
+                    std::string val;
+                    if (raw != 0xFFFFFFFFu && raw < pool.size()) val = pool[raw];
+                    else if (dtype == 0x03 && data < pool.size()) val = pool[data];
+                    if (an < pool.size())
+                    {
+                        if (pool[an] == "package") pkg = val;
+                        else if (pool[an] == "versionName") verName = val;
+                    }
+                }
+                if (pkg.empty() || verName.empty())
+                {
+                    why = "AndroidManifest 缺少 package 或 versionName";
+                    return false;
+                }
+                return true;
+            }
+        }
+        pos += csz;
+    }
+    why = "AndroidManifest 里找不到 manifest 节点";
+    return false;
+}
+
+static bool ValidateApkFile(const std::string& path, const std::string& expectedVer, std::string& why)
+{
+    std::string manifest;
+    if (!ApkExtractManifest(path, manifest, why)) return false;
+    std::string pkg, verName;
+    if (!ApkParseManifestXml(manifest, pkg, verName, why)) return false;
+    if (pkg != "com.GGELUA.game")
+    {
+        why = "包名不匹配(" + pkg + ")";
+        return false;
+    }
+    if (verName != expectedVer)
+    {
+        why = "安装包版本(" + verName + ")与服务端版本(" + expectedVer + ")不一致";
+        return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 //  代码阶段（仅安卓）：向服务端查询 server.ini [Version] ApkVersion，版本与本进程不一致就下 lean 包并拉起安装器。
 //  lean 包 14 MB 左右、不含素材，覆盖安装不会动私有目录里那 2 GB 资源；
 //  装完版本号就变了，下次启动服务端下发的版本和本进程一致，不再触发。
@@ -918,7 +1286,7 @@ void ResourcePhase(Session& s, const std::string& root)
 void ApkPhase(Session& s, const std::string& root)
 {
     // 通过协议查询服务端配置的安卓版本号，不再下载 apk_version.txt 文件
-    if (!SendPkt(s.fd(), CMD_GET_APK_VERSION, nullptr, 0))
+    if (!SendPkt(s, CMD_GET_APK_VERSION, nullptr, 0))
     {
         UPD_LOG("发送安卓版本查询失败，跳过代码更新");
         return;
@@ -927,7 +1295,7 @@ void ApkPhase(Session& s, const std::string& root)
     for (int i = 0; i < 8; ++i)
     {
         uint16_t cmd = 0;
-        if (!RecvPkt(s.fd(), &cmd, &s.buf(), 6000))
+        if (!RecvPkt(s, &cmd, &s.buf(), 6000))
         {
             UPD_LOG("查询服务端安卓版本超时，跳过代码更新");
             return;
@@ -964,16 +1332,32 @@ void ApkPhase(Session& s, const std::string& root)
     const std::string apkPath = root + "/update/gdxy2_new.apk";
     Mkdirs(root + "/update");
 
-    // 已经为这个版本下好过就别重复下（用户上次取消安装，这次直接再弹一次安装器）
+    // 已经为这个版本下好过，但复用前必须校验 APK 真的可用（ZIP 完整 + 包名/版本匹配），
+    // 防止之前留下的半截包、坏包、旧包因为 apk_done.txt 命中后永远重新下载不了正常包。
     std::string haveVer;
     ReadWholeFile(root + "/" + kApkDoneName, haveVer);
     haveVer = TrimStr(haveVer);
-    bool apkReady = (haveVer == ver) && (FileSizeOf(apkPath) != UINT64_MAX);
+    bool apkReady = false;
+    if (haveVer == ver && FileSizeOf(apkPath) != UINT64_MAX)
+    {
+        std::string why;
+        if (ValidateApkFile(apkPath, ver, why))
+        {
+            apkReady = true;
+        }
+        else
+        {
+            UPD_LOG("本地缓存 apk 校验失败（%s），删除后重新下载", why.c_str());
+            ::remove(apkPath.c_str());
+            ::remove((root + "/" + kApkDoneName).c_str());
+        }
+    }
 
     uint64_t sz = 0;
     if (!apkReady)
     {
         ::remove(apkPath.c_str());
+        ::remove((root + "/" + kApkDoneName).c_str());
 
         Entry ae;
         ae.remote = kApkFileName;
@@ -996,7 +1380,17 @@ void ApkPhase(Session& s, const std::string& root)
         if (sz < 1024)   // 小到不可能是正常 apk，直接丢弃
         {
             ::remove(apkPath.c_str());
+            ::remove((root + "/" + kApkDoneName).c_str());
             SetText("新版本包异常，已丢弃");
+            return;
+        }
+        std::string why;
+        if (!ValidateApkFile(apkPath, ver, why))
+        {
+            UPD_LOG("下载的 apk 校验失败（%s），已删除，下次启动重新下载", why.c_str());
+            ::remove(apkPath.c_str());
+            ::remove((root + "/" + kApkDoneName).c_str());
+            SetText("新版本安装包校验失败，已删除");
             return;
         }
         WriteWholeFile(root + "/" + kApkDoneName, ver + "\n");
@@ -1208,7 +1602,7 @@ Status Poll()
 
 }  // namespace netupd
 
-#else   // ============ PC 端：空实现，走原来的 openh.dll 那套 ============
+#else   // ============ PC 端：空实现，走原来的 ggulua.dll 那套 ============
 
 namespace netupd {
 

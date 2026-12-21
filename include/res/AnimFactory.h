@@ -48,6 +48,14 @@ std::unique_ptr<HeroAnim> CreateCharacter(SDL_Renderer* renderer, int charId, bo
 std::vector<NpcInfo> CreateNpcsForMap(int mapId, int mapTileH = 0);
 std::vector<NpcInfo> CreateNpcs();   // = CreateNpcsForMap(1208)，兼容旧调用
 
+// 地图 NPC 坐标覆盖（assets/data/npc_pos.ini）
+//   NpcMapData.dat 是加密+签名的只读表，运行时不能直接改它；这里保存可写的覆盖表，
+//   CreateNpcsForMap / GetMiniMapNpcs / AllNpcEntries 读取时自动套用。
+//   tableIndex = kNpcMapTable 的全局行索引（NpcInfo::mapNpcIndex）；
+//   x / bottomY = lua npc.lua 的格坐标口径（x 从左边起，bottomY 从地图底边起，20px 一格）。
+bool SaveNpcPositionOverride(int mapId, int tableIndex, const std::string& name,
+                             int x, int bottomY, std::string* err = nullptr);
+
 // 自检：导出整张 NPC 表（地图号/名称/格x/格y/脚本），供 GDXY2_NPCDUMPALL 打印
 struct NpcTableRow { int mapId; std::string name; int x; int y; std::string script; };
 std::vector<NpcTableRow> AllNpcEntries();

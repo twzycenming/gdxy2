@@ -147,6 +147,93 @@ void NineSliceTiled(SDL_Renderer* r, SDL_Texture* tex, int texW, int texH,
     }
 }
 
+void StretchWidth(SDL_Renderer* r, SDL_Texture* tex, int texW, int texH,
+                  int x, int y, int w, int p1, int p2)
+{
+    if (!r || !tex || texW <= 0 || texH <= 0 || w <= 0) return;
+    if (w == texW)
+    {
+        SDL_Rect dst{ x, y, texW, texH };
+        SDL_RenderCopy(r, tex, nullptr, &dst);
+        return;
+    }
+    p1 = std::min(p1, std::min(texW, w));
+    p2 = std::min(p2, std::min(texW, w));
+    if (p1 + p2 > w) p2 = std::max(0, w - p1);
+    if (p1 + p2 > texW) p1 = std::max(0, texW - p2);
+    const int swMid = texW - p1 - p2;
+    const int dwMid = w - p1 - p2;
+    if (p1 > 0)
+    {
+        SDL_Rect src{ 0, 0, p1, texH };
+        SDL_Rect dst{ x, y, p1, texH };
+        SDL_RenderCopy(r, tex, &src, &dst);
+    }
+    if (p2 > 0)
+    {
+        SDL_Rect src{ texW - p2, 0, p2, texH };
+        SDL_Rect dst{ x + w - p2, y, p2, texH };
+        SDL_RenderCopy(r, tex, &src, &dst);
+    }
+    if (swMid <= 0 || dwMid <= 0) return;
+    if (dwMid <= swMid)
+    {
+        // lua：目标比源窄时直接裁中间段
+        SDL_Rect src{ p1, 0, dwMid, texH };
+        SDL_Rect dst{ x + p1, y, dwMid, texH };
+        SDL_RenderCopy(r, tex, &src, &dst);
+    }
+    else
+    {
+        // lua：目标比源宽时中间段平铺
+        for (int xx = 0; xx < dwMid; xx += swMid)
+        {
+            const int cw = (xx + swMid <= dwMid) ? swMid : (dwMid - xx);
+            SDL_Rect src{ p1, 0, cw, texH };
+            SDL_Rect dst{ x + p1 + xx, y, cw, texH };
+            SDL_RenderCopy(r, tex, &src, &dst);
+        }
+    }
+}
+
+void StretchWidthHeight(SDL_Renderer* r, SDL_Texture* tex, int texW, int texH,
+                        int x, int y, int w, int h, int p1, int p2)
+{
+    if (!r || !tex || texW <= 0 || texH <= 0 || w <= 0 || h <= 0) return;
+    p1 = std::min(p1, std::min(texW, w));
+    p2 = std::min(p2, std::min(texW, w));
+    if (p1 + p2 > w) p2 = std::max(0, w - p1);
+    if (p1 + p2 > texW) p1 = std::max(0, texW - p2);
+    const int swMid = texW - p1 - p2;
+    const int dwMid = w - p1 - p2;
+    auto drawPart = [&](int sx, int sw, int dx, int dw, bool tileW) {
+        if (sw <= 0 || dw <= 0) return;
+        if (!tileW)
+        {
+            SDL_Rect src{ sx, 0, sw, texH };
+            SDL_Rect dst{ dx, y, dw, h };
+            SDL_RenderCopy(r, tex, &src, &dst);
+            return;
+        }
+        for (int xx = 0; xx < dw; xx += sw)
+        {
+            const int cw = (xx + sw <= dw) ? sw : (dw - xx);
+            SDL_Rect src{ sx, 0, cw, texH };
+            SDL_Rect dst{ dx + xx, y, cw, h };
+            SDL_RenderCopy(r, tex, &src, &dst);
+        }
+    };
+    drawPart(0, p1, x, p1, false);
+    drawPart(texW - p2, p2, x + w - p2, p2, false);
+    if (swMid > 0 && dwMid > 0)
+    {
+        if (dwMid <= swMid)
+            drawPart(p1, dwMid, x + p1, dwMid, false);
+        else
+            drawPart(p1, swMid, x + p1, dwMid, true);
+    }
+}
+
 void Blit(SDL_Renderer* r, SDL_Texture* tex, const SDL_Rect* src, const SDL_Rect* dst)
 {
     if (!r || !tex || !dst) return;

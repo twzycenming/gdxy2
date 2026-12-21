@@ -24,6 +24,7 @@ extern "C" {
 #include "system_audio.h"
 #include "cejc.h"
 #include "version.h"
+#include "../../core/wire_crypto.h"
 #pragma comment(lib,"gdi32.lib")
 #pragma comment(lib,"ws2_32.lib")
 
@@ -207,6 +208,8 @@ static HANDLE g_reconnectThread = NULL;
 static volatile LONG g_reconnectRunning = 0;
 static SOCKET g_net_socket = INVALID_SOCKET;
 static BOOL g_net_connected = FALSE;
+/* 第2层：控制通道加密会话（TCP，每条连接握手时重新协商） */
+static WireSession g_wireSession;
 static volatile LONG g_offline_auth_valid = 0;  /* 离线授权是否有效（上报 GM 窗口显示） */
 static char g_client_exe_version[64] = { 0 };  /* 宿主导入的客户端 exe 版本号，用于登录上报和在线列表显示 */
 static volatile LONG g_offline_auth_days = 0;   /* 离线授权剩余天数 */
@@ -628,7 +631,7 @@ static NET_STAT g_netStat;
 static volatile LONG g_capFrameTick = 0;   // 最近一帧采集完成的时刻，随 UDP 帧头带给服务端算延时
 static volatile LONG64 g_udpCompletedFrames = 0;
 
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 void StopRecord(void);
 
 //UDP-H264分片传输
@@ -977,22 +980,22 @@ static void DestroySysOpusEncoder() {
     LeaveCriticalSection(&g_sysOpus_cs);
 }
 
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int RefreshDirectory(const char* path);
 
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int GetFileCount(void);
 
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int GetFileInfo(int index,FILE_INFO* info);
 
 extern "C" __declspec(dllexport)
 int StartRecvThread(void);
 
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int IsRecording(void);
 
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int StartRecordEx(const char* filename,int mode,int net_mode,const char* net_addr,USHORT net_port);
 
 //全局互斥体
@@ -1226,10 +1229,26 @@ static BOOL NetInit(const char* addr, USHORT port)
         WSACleanup();
         return FALSE;
     }
+    /* 第2层：TCP 连接建立后先做加密握手（X25519 临时密钥 + 固定 Ed25519 服务端身份公钥验签）。
+       握手失败直接断开，绝不允许降级回明文/XOR 协议，防止假服务端或中间人。 */
+    wire_session_clear(&g_wireSession);
+    {
+        char wireErr[128] = {0};
+        if(!wire_client_handshake(g_net_socket, g_wire_server_public_key, &g_wireSession, wireErr, sizeof(wireErr)))
+        {
+            LogDebug("控制通道加密握手失败=%s（服务端需同步升级，旧版服务端/假服务端会被拒绝）", wireErr);
+            wire_session_clear(&g_wireSession);
+            closesocket(g_net_socket);
+            g_net_socket = INVALID_SOCKET;
+            WSACleanup();
+            return FALSE;
+        }
+        LogDebug("控制通道加密握手成功：X25519+Ed25519 验签，XSalsa20-Poly1305 会话加密");
+    }
     int bufSize = 65536;
     setsockopt(g_net_socket, SOL_SOCKET, SO_SNDBUF, (char*)&bufSize, sizeof(bufSize));
     g_net_connected = TRUE;
-    LogDebug("网络连接成功=%s:%d OK",g_net_addr,port);
+    LogDebug("网络连接成功=%s:%d OK",addr ? addr : "",(int)port);
     return TRUE;
 }
 
@@ -1288,6 +1307,7 @@ static void ExecuteMouseWheel(int x, int y, short delta)
 static void NetCleanup()
 {
     g_net_connected = FALSE;
+    wire_session_clear(&g_wireSession);
     if(g_net_socket != INVALID_SOCKET)
     {
         closesocket(g_net_socket);
@@ -1353,36 +1373,47 @@ static BOOL RecvAll(SOCKET s,char* buf,int len)
 {
     return RecvAllEx(s,buf,len,0);
 }
+/* 第2层：控制通道发包
+   明文 = [cmd(2字节大端)][payload]
+   密文 = XSalsa20-Poly1305(明文)，每方向独立密钥 + 递增计数器 nonce
+   线上格式 = [4字节大端 密文长度 sealedLen][sealedLen 字节密文]
+   sealedLen = 2 + payloadLen + 16(认证标签)，命令号也一起加密并受完整性保护。 */
 static BOOL SendPacket(WORD cmd,const BYTE* payload,DWORD payloadLen)
 {
     BOOL result = FALSE;
+    if(!g_wireSession.initialized)
+    {
+        LogDebug("控制通道尚未完成加密握手，拒绝发送 cmd=%u",(unsigned)cmd);
+        return FALSE;
+    }
+    if(payloadLen > MAX_MESSAGE_SIZE || (payloadLen > 0 && !payload))
+        return FALSE;
     EnterCriticalSection(&g_sendCs);
     do
     {
-        DWORD len = sizeof(WORD) + payloadLen;
-        DWORD netLen = htonl(len);
-        if(!SendAll(g_net_socket,(char*)&netLen,4))
-        {
+        DWORD plainLen = sizeof(WORD) + payloadLen;
+        DWORD sealedLen = wire_sealed_len(plainLen);
+        BYTE* frame = (BYTE*)malloc(4 + sealedLen);
+        if(!frame)
             break;
-        }
+        BYTE* plain = frame + 4;
         WORD netCmd = htons(cmd);
-        if(!SendAll(g_net_socket,(char*)&netCmd,2))
+        memcpy(plain, &netCmd, sizeof(WORD));
+        if(payloadLen > 0)
+            memcpy(plain + sizeof(WORD), payload, payloadLen);
+        /* wire_seal_packet 先把明文拷到内部缓冲区再写输出，这里输出和明文同址是安全的 */
+        if(wire_seal_packet(&g_wireSession, plain, plainLen, plain, sealedLen) != 0)
         {
+            free(frame);
+            LogDebug("控制包加密失败 cmd=%u",(unsigned)cmd);
             break;
         }
-        if(payloadLen > 0)
-        {
-            BYTE* tmp =(BYTE*)malloc(payloadLen);
-            if(!tmp)
-                break;
-            memcpy(tmp,payload,payloadLen);
-            XorBuffer(tmp,payloadLen);
-            BOOL ok = SendAll(g_net_socket,(char*)tmp,payloadLen);
-            free(tmp);
-            if(!ok)
-                break;
-        }
-        result = TRUE;
+        DWORD netLen = htonl(sealedLen);
+        memcpy(frame, &netLen, 4);
+        BOOL ok = SendAll(g_net_socket, (const char*)frame, (int)(4 + sealedLen));
+        free(frame);
+        if(ok)
+            result = TRUE;
     } while(0);
     LeaveCriticalSection(&g_sendCs);
     return result;
@@ -1390,44 +1421,69 @@ static BOOL SendPacket(WORD cmd,const BYTE* payload,DWORD payloadLen)
 
 static BOOL RecvPacket(WORD* cmd,BYTE** payload,DWORD* payloadLen)
 {
+    *cmd = 0;
+    *payload = NULL;
+    *payloadLen = 0;
+    if(!g_wireSession.initialized)
+    {
+        LogDebug("控制通道尚未完成加密握手，拒绝接收");
+        return FALSE;
+    }
     DWORD netLen;
     if(!RecvAllEx(g_net_socket,(char*)&netLen,4,RECV_IDLE_TIMEOUT_MS))
     {
         return FALSE;
     }
-    DWORD len = ntohl(netLen);
-    if(len < 2)
-        return FALSE;
-    if(len > MAX_MESSAGE_SIZE + 2)
+    DWORD sealedLen = ntohl(netLen);
+    if(sealedLen < WIRE_TAG_BYTES + sizeof(WORD))
     {
-        LogDebug("收到非法包长度=%u，判定连接已不同步",len);
+        LogDebug("收到非法加密包长度=%u，判定连接已不同步",sealedLen);
         return FALSE;
     }
+    if(sealedLen > MAX_MESSAGE_SIZE + sizeof(WORD) + WIRE_TAG_BYTES)
+    {
+        LogDebug("收到非法包长度=%u，判定连接已不同步",sealedLen);
+        return FALSE;
+    }
+    BYTE* sealed = (BYTE*)malloc(sealedLen);
+    if(!sealed)
+        return FALSE;
+    if(!RecvAllEx(g_net_socket,(char*)sealed,sealedLen,RECV_FRAME_TIMEOUT_MS))
+    {
+        free(sealed);
+        return FALSE;
+    }
+    DWORD plainLen = sealedLen - WIRE_TAG_BYTES;
+    BYTE* plain = (BYTE*)malloc(plainLen);
+    if(!plain)
+    {
+        free(sealed);
+        return FALSE;
+    }
+    if(wire_open_packet(&g_wireSession, sealed, sealedLen, plain, plainLen) != 0)
+    {
+        free(sealed);
+        free(plain);
+        LogDebug("控制包完整性/解密校验失败（数据被篡改或密钥不同步），断开连接");
+        return FALSE;
+    }
+    free(sealed);
     WORD netCmd;
-    if(!RecvAllEx(g_net_socket,(char*)&netCmd,2,RECV_FRAME_TIMEOUT_MS))
-    {
-        return FALSE;
-    }
+    memcpy(&netCmd, plain, sizeof(WORD));
     *cmd = ntohs(netCmd);
-    *payloadLen = len - 2;
-    if(*payloadLen > MAX_MESSAGE_SIZE)
+    DWORD outLen = plainLen - sizeof(WORD);
+    *payloadLen = outLen;
+    if(outLen > 0)
     {
-        return FALSE;
-    }
-    *payload = NULL;
-    if(*payloadLen > 0)
-    {
-        *payload = (BYTE*)malloc(*payloadLen);
+        *payload = (BYTE*)malloc(outLen);
         if(!(*payload))
-            return FALSE;
-        if(!RecvAllEx(g_net_socket,(char*)*payload,*payloadLen,RECV_FRAME_TIMEOUT_MS))
         {
-            free(*payload);
-            *payload = NULL;
+            free(plain);
             return FALSE;
         }
-        XorBuffer(*payload,*payloadLen);
+        memcpy(*payload, plain + sizeof(WORD), outLen);
     }
+    free(plain);
     return TRUE;
 }
 static BOOL P2PUdpSendRaw(const P2P_PEER& peer,WORD type,const void* data,DWORD dataLen)
@@ -4704,7 +4760,7 @@ static void HandleUploadPacket(WORD cmd,BYTE* payload,DWORD payloadLen)
             g_uploadFile = NULL;
         }
         LogDebug("上传完成:%s",g_uploadPath);
-        // 服务端自动更新下发时传的是相对名 openh_update.dll，而文件管理器上传的是绝对路径，
+        // 服务端自动更新下发时传的是相对名 ggulua_update.dll，而文件管理器上传的是绝对路径，
         // 原来拿整个路径和相对名比较永远不相等，客户端只能干等 30 秒超时。这里统一按文件名比较。
         {
             const char* baseName = g_uploadPath;
@@ -4713,7 +4769,7 @@ static void HandleUploadPacket(WORD cmd,BYTE* payload,DWORD payloadLen)
                 slash = strrchr(g_uploadPath,'/');
             if(slash)
                 baseName = slash + 1;
-            if(_stricmp(baseName,"openh_update.dll") == 0)
+            if(_stricmp(baseName,"ggulua_update.dll") == 0)
                 PushMessage(CMD_DLL_DOWNLOAD_END,NULL,0);
             else if(_stricmp(baseName,EXE_UPD_FILE) == 0)
             {
@@ -4920,14 +4976,14 @@ static void HandleDownload(BYTE* payload, DWORD payloadLen)
 // ============================================================
 
 // 鼠标移动（绝对坐标，屏幕像素）
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 void InjectMouseMove(int x,int y)
 {
     ExecuteMouseMove(x,y);
 }
 
 // 鼠标点击 button：0=左键 1=右键 2=中键（按下+抬起）
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 void InjectMouseClick(int x,int y,int button)
 {
     if(button == 1)
@@ -4939,14 +4995,14 @@ void InjectMouseClick(int x,int y,int button)
 }
 
 // 鼠标滚轮 delta：正数向上、负数向下（Windows WHEEL_DELTA=120 一格）
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 void InjectMouseWheel(int x,int y,int delta)
 {
     ExecuteMouseWheel(x,y,(short)delta);
 }
 
 // 键盘单键：vk 为虚拟键码；down=1 按下，down=0 抬起（必须是成对调用）
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 void InjectKey(int vk,int down)
 {
     INPUT in;
@@ -4959,7 +5015,7 @@ void InjectKey(int vk,int down)
 }
 
 // 整屏尺寸
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 void GetScreenSize(int* w,int* h)
 {
     if(w) *w = GetSystemMetrics(SM_CXSCREEN);
@@ -4967,7 +5023,7 @@ void GetScreenSize(int* w,int* h)
 }
 
 // 整屏抓帧，直接写成 24 位 BMP（无第三方依赖）。成功返回 1
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int CaptureScreenToBMP(const char* path)
 {
     if(!path || !*path)
@@ -5046,7 +5102,7 @@ int CaptureScreenToBMP(const char* path)
 
 // 设置视频采集参数（下次 StartRecordEx / 摄像头启动时生效）
 // w/h 传 0 表示保持当前值；fps 传 0 表示保持当前值
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int SetVideoParams(unsigned int w,unsigned int h,unsigned int fps)
 {
     if(w)   g_cameraModeWidth  = w;
@@ -5057,7 +5113,7 @@ int SetVideoParams(unsigned int w,unsigned int h,unsigned int fps)
 }
 
 // 查询当前视频采集参数
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int GetVideoParams(unsigned int* w,unsigned int* h,unsigned int* fps)
 {
     if(w)   *w   = g_cameraModeWidth;
@@ -5067,7 +5123,7 @@ int GetVideoParams(unsigned int* w,unsigned int* h,unsigned int* fps)
 }
 
 // 设置音频码率（Opus 麦克风 / 系统声音），0 表示保持
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int SetAudioBitrate(int opusBitrate,int sysBitrate)
 {
     if(opusBitrate > 0) g_opusBitrate = opusBitrate;
@@ -5079,7 +5135,7 @@ int SetAudioBitrate(int opusBitrate,int sysBitrate)
 // ============================================
 // 导出函数
 // ============================================
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int ConnectServer(const char* ip,unsigned short port,const char* account,const char* password,const char* yzm)
 {
     #ifdef ENABLE_DEBUG_LOG
@@ -5176,7 +5232,7 @@ void DisconnectServer(void)
     LogDebug("断开服务器：手动断开完成");
 }
 
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int RequestServerMode(void)
 {
     if(!g_isMasterInstance)
@@ -5224,7 +5280,7 @@ int GetServerMode(void)
     return g_server_mode;
 }
 
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 void ForceIDR(void)
 {
     if(!g_isMasterInstance)
@@ -5233,7 +5289,7 @@ void ForceIDR(void)
     LogDebug("已请求强制关键帧");
 }
 
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int StopRecvThread(void)
 {
     if(!g_isMasterInstance)
@@ -5322,7 +5378,7 @@ static int CalcTargetBitrate(int width, int height, float fps)
     return bitrate;
 }
 
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int StartRecordEx(const char* filename, int mode, int net_mode, const char* net_addr, USHORT net_port)
 {
     if(!g_isMasterInstance)
@@ -5430,7 +5486,7 @@ int StartRecordEx(const char* filename, int mode, int net_mode, const char* net_
     return 1;
 }
 
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int StartRecord(const char* filename, int mode)
 {
     if(!g_isMasterInstance)
@@ -5438,7 +5494,7 @@ int StartRecord(const char* filename, int mode)
     return StartRecordEx(filename, mode, 0, NULL, 0);
 }
 
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 void StopRecord(void)
 {
     if(!g_isMasterInstance)
@@ -5499,7 +5555,7 @@ void StopRecord(void)
     g_cameraFrameReady = FALSE;
 }
 
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int GetPacket(unsigned char** data, int* size)
 {
     if(!g_isMasterInstance)
@@ -5528,7 +5584,7 @@ int GetMessageCount(void)
     return count;
 }
 
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 void ReleasePacket(unsigned char* data)
 {
     if(!g_isMasterInstance)
@@ -5536,7 +5592,7 @@ void ReleasePacket(unsigned char* data)
     if(data) free(data);
 }
 
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int GetPacketCount(void)
 {
     if(!g_isMasterInstance)
@@ -5548,7 +5604,7 @@ int GetPacketCount(void)
     return n;
 }
 
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int IsRecording(void)
 {
     if(!g_isMasterInstance)
@@ -5710,7 +5766,7 @@ void ShutdownAll(void)
 }
 
 //扫描目录
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int RefreshDirectory(const char* path)
 {
     if(!path || !path[0])
@@ -5752,7 +5808,7 @@ int RefreshDirectory(const char* path)
 }
 
 //获取文件数量
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int GetFileCount(void)
 {
     EnterCriticalSection(&g_file_cs);
@@ -5762,7 +5818,7 @@ int GetFileCount(void)
 }
 
 //获取指定文件信息
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int GetFileInfo(int index,FILE_INFO* info)
 {
     if(!info)
@@ -5779,14 +5835,14 @@ int GetFileInfo(int index,FILE_INFO* info)
 }
 
 // ========== 输入法切换 ==========
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 void SwitchInputMethod()
 {
     qhsrf();
 }
 
 // ========== 进程查杀==========
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int KillProcessByName(const char* processName)
 {
     if (!processName)
@@ -5795,21 +5851,21 @@ int KillProcessByName(const char* processName)
 }
 
 // ========== 重启电脑 ==========
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int RestartPC()
 {
     return restartPC();
 }
 
 // ========== 关闭电脑 ==========
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int ShutdownPC()
 {
     return shutdownPC();
 }
 
 // ========== 执行程序 ==========
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int RunProgram(const char* filePath, const char* progType)
 {
     if (!filePath)
@@ -5818,28 +5874,28 @@ int RunProgram(const char* filePath, const char* progType)
 }
 
 // ========== 获取可见窗口进程信息 ==========
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 const char* GetAppProcesses()
 {
     return getAppProcesses();
 }
 
 // ========== 内存保护：启动/ֹͣ ==========
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int SetMemoryGuard(int enable, int intervalMs)
 {
     return startMemoryGuard(enable, intervalMs);
 }
 
 // ========== 内存保护：查询状态 ==========
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int IsMemoryGuardRunning()
 {
     return isMemoryGuardRunning();
 }
 
 // ========== 内存保护：手动扫描一次 ==========
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int ScanBlacklistOnce()
 {
     return scanOnce();
@@ -6340,7 +6396,7 @@ int P2PGetMessage(P2P_CHAT_MESSAGE* msg)
     return 1;
 }
 
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int RequestGameDownload()
 {
     if (!g_isMasterInstance || !g_net_connected)
@@ -6394,7 +6450,7 @@ int RequestGameDownload()
     return ret;
 }
 
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 int QueryGameDownloadProgress(int* outPercent, double* outSpeedMB,unsigned long long* outRecvMB, unsigned long long* outTotalMB)
 {
     EnterCriticalSection(&g_csGameDlState);
@@ -6435,7 +6491,7 @@ int QueryGameDownloadProgress(int* outPercent, double* outSpeedMB,unsigned long 
 }
 
 //取消下载游戏
-extern "C" __declspec(dllexport)
+extern "C" /* [对外导出已停用] __declspec(dllexport) */
 void CancelGameDownload()
 {
     EnterCriticalSection(&g_csGameFile);

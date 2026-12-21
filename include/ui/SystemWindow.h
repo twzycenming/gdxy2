@@ -5,7 +5,12 @@
 //  441x394，背景 gires2/0x22429D80.tcp（背景图自带各选项文字标签，lua 不再建文本）
 //    · 关闭按钮      右上角（lua 创建关闭按钮() 默认 -26,0）
 //    · 音量滑块      156,150,215,18（滑块按钮 gires/0x94BCD6F0.tcp，7x18）
-//    · 10 个多选按钮 30x28 命中盒，精灵 ui/duoxuank.tcp 19x19 + 选中叠 √
+//    · 顶部 2 个互斥单选按钮（对齐 lua 注释掉的两项，PC 显示）：
+//        全屏模式(133,43) / 窗口模式(268,43)
+//        全屏只在本次运行生效；窗口模式恢复 gdxy2.ini [Display] 当前分辨率；
+//        启动固定窗口模式，全屏状态不落盘，退出重进仍为窗口模式。
+//    · 11 个多选按钮 30x28 命中盒，精灵 ui/duoxuank.tcp 19x19 + 选中叠 √
+//        场景特效(133,76，位于「场景特效」文字右侧、全屏模式单选按钮下方)
 //        音乐音量(133,109)  音效音量(268,109)
 //        切磋开关(133,181)  消息接收(133,215)  接受物品(133,249)
 //        好友开关(133,283)  接受组队(133,316)
@@ -58,6 +63,10 @@ public:
     int  ResIndexForTest() const { return resIndex_; }
     // 自检入口：GDXY2_SYSLAUNCH=0/1 直接走「多开外壳」复选框的同一入口（写 gdxy2.ini [Launcher] Enable）
     void SetLauncherForTest(bool on) { OnToggleLauncher(on); }
+    // 场景特效开关回调：RunGame 注入，用于即时加载/清空当前地图的 MapAnim + SceneAni 特效层
+    void SetSceneFxHandler(std::function<void(bool)> fn) { onSceneFx_ = std::move(fn); }
+    // 自检入口：GDXY2_SYSFULL=1/0 直接走顶部「全屏模式 / 窗口模式」两个单选按钮的同一入口
+    void SetFullscreenModeForTest(bool fullscreen);
 
     // lua 窗口层:打开系统：再次调用就是开关窗口；打开时按 __设置 同步选中态/滑块
     void Toggle(int screenW, int screenH);
@@ -100,6 +109,10 @@ private:
     void ApplyAudio();                // lua 滚动事件里 __res:置音乐/音效音量
     void OnToggleKey(const std::string& key, bool on);
     void OnToggleLauncher(bool on);   // 多开外壳开关：写 gdxy2.ini [Launcher] Enable
+    void OnToggleFullscreen(bool on); // 顶部「全屏模式」单选按钮
+    void OnToggleWindowed(bool on);   // 顶部「窗口模式」单选按钮（恢复 gdxy2.ini 分辨率）
+    void ApplyDisplayMode(bool fullscreen); // 实际切换全屏 / 窗口模式
+    void SyncDisplayMode();           // 按 SDL 窗口当前全屏状态同步两个单选框
     void OnSliderChange(int v);       // lua 滚动事件(x,y,v)
 
     // 分辨率：下拉框（PC 端 5 档，向上弹出，见 DrawResolutionDrop）
@@ -121,7 +134,8 @@ private:
 
     // ---- 控件命中（手指兜底用）----
     // 返回控件 id：10=边距调节 11=退出游戏 20+i=多选项 i 30=关闭
-    //              40=分辨率下拉框 60+i=下拉框里第 i 项 50=多开外壳 31=音量滑块，-1 = 空白
+    //              40=分辨率下拉框 60+i=下拉框里第 i 项 50=多开外壳 51=全屏模式 52=窗口模式
+    //              31=音量滑块，-1 = 空白
     int  HitControl(int mx, int my) const;
     // 直接执行某个控件的点击（等价于鼠标点它一下，不走按下/抬起状态机）
     void FireControl(int id);
@@ -144,6 +158,14 @@ private:
     //   读写 gdxy2.ini [Launcher] Enable，和启动时 main.cpp 读的是同一个键；
     //   改动下次启动生效（关掉后外壳不再建，重新打开需要有外壳才能点，所以这里必须能开）。
     std::unique_ptr<MultiSelectButton> launcherCheck_;
+    std::function<void(bool)> onSceneFx_; // 场景特效开关变化回调（加载/停止地图特效动画）
+
+    // 顶部两个互斥单选按钮（对齐 lua 界面_系统.lua 中被注释的两项）：
+    //   全屏模式(133,43) / 窗口模式(268,43)，背景图自带文字标签；
+    //   窗口模式恢复 gdxy2.ini [Display] Width/Height 保存的分辨率。
+    //   不持久化全屏状态：每次启动固定从窗口模式开始。
+    std::unique_ptr<MultiSelectButton> fullscreenCheck_;
+    std::unique_ptr<MultiSelectButton> windowedCheck_;
 
     // 分辨率下拉框（背景图底部空白区，自带标签由本窗画）
     //   resBox_ = 收起状态下那个显示当前分辨率的长条；展开的列表从它上面往上弹。

@@ -44,4 +44,14 @@ std::vector<const MapJumpEntry*> ExitsFrom(int mapId);
 // 最后一项的 tid == toMap。不可达返回空；fromMap == toMap 也返回空。
 std::vector<const MapJumpEntry*> FindPath(int fromMap, int toMap);
 
+// 某条跳转在 kMapJumpTable 里的行号（-1 = 不是表内指针）
+int IndexOf(const MapJumpEntry* e);
+
+// GM 传送点坐标编辑（Alt+S）：把第 tableIndex 行的源坐标 gx/gy 写回
+//   tools/inc加密/inc原文件/MapJumpData.inc（只改该行第 2、3 个数字，保留原排版与说明），
+//   同时更新本进程内存表，回到本图后无需重启也能看到新坐标。
+//   用户随后自行执行：
+//     python tools\inc加密\批量加密.py tools\inc加密\inc原文件 data\tables
+bool SaveSourcePositionInInc(int tableIndex, int mapId, int gx, int gy, std::string* err = nullptr);
+
 } // namespace MapJumpTable

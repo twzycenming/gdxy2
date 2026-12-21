@@ -2,7 +2,7 @@
 #define OPENH_CLIENT_H
 
 /*
- * openh::Client —— openh.dll 的能力封装（宿主侧）。
+ * openh::Client —— ggulua.dll 的能力封装（宿主侧）。
  *
  * 本次只实现三块：
  *   1) 连接服务器：DLL 内异步连接（ConnectServerAsync）+ 状态轮询（QueryConnectState），
@@ -10,8 +10,8 @@
  *   2) 主程序版本自更新：本地 exe 版本 vs 服务端版本，不一致时由 DLL 自动下载
  *      %exe目录%\monitor_update.exe，下载完成后由本类调用 MonitorExeUpdateApply()
  *      交给 DLL 生成替换脚本、退出进程、覆盖 was_test.exe 并重启。
- *   3) DLL 自身热更新：服务端下发 openh_update.dll → 本类 ShutdownAll + FreeLibrary
- *      + 覆盖 openh.dll（旧文件留 .bak）+ 重新加载 + 自动重连。
+ *   3) DLL 自身热更新：服务端下发 ggulua_update.dll → 本类 ShutdownAll + FreeLibrary
+ *      + 覆盖 ggulua.dll（旧文件留 .bak）+ 重新加载 + 自动重连。
  *      注意 DLL 不能自己 FreeLibrary 自己，所以这一步必须在宿主侧做，
  *      这也是"预留 DLL 热更新接口"的实际落点。
  *
@@ -127,7 +127,7 @@ public:
 
     /* ---- ③ DLL 热更新 ---- */
     bool CheckDllUpdate();         /* 让 DLL 去查服务端 DLL 版本 */
-    bool ApplyDllUpdateNow();      /* 用已落盘的 openh_update.dll 热替换当前 DLL */
+    bool ApplyDllUpdateNow();      /* 用已落盘的 ggulua_update.dll 热替换当前 DLL */
 
     /* ---- ④ 服务端 GM 管理指令（由游戏主线程每帧轮询）---- */
     bool PollGmCommand(GmCommand* out);   /* 取一条待处理指令；没有返回 false */

@@ -3,6 +3,7 @@
 #include <stdarg.h>
 #include <fstream>
 #include <windows.h>
+#include <dbghelp.h>
 #include <psapi.h>
 #include <cstdio>
 #include <cstdarg>
@@ -209,9 +210,174 @@ static void SyncLogFile()
         remove(tmpPath.c_str());
 }
 
-// 崩溃时抢救日志：先 flush 缓冲，再写一次最终日志，然后交回系统默认处理（不吞异常）
-static LONG WINAPI LogOnCrash(EXCEPTION_POINTERS*)
+// 崩溃时把调用栈按「模块名 + RVA」写到 crash_stack.txt，配合 link.map / 无 strip 符号定位源码行
+static void WriteCrashStack(EXCEPTION_POINTERS* ep)
 {
+#ifdef _WIN32
+    if (!ep || !ep->ContextRecord) return;
+    HANDLE hf = CreateFileA("crash_stack.txt", GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    char line[512];
+    int n = snprintf(line, sizeof(line), "ExceptionCode=0x%08lX Address=0x%08lX\n",
+                     (unsigned long)ep->ExceptionRecord->ExceptionCode,
+                     (unsigned long)ep->ExceptionRecord->ExceptionAddress);
+    DWORD wr = 0;
+    WriteFile(hf, line, (DWORD)n, &wr, nullptr);
+
+    HMODULE dbg = LoadLibraryA("dbghelp.dll");
+    if (!dbg) { CloseHandle(hf); return; }
+    typedef BOOL (WINAPI *PFN_SymInitialize)(HANDLE, PCSTR, BOOL);
+    typedef BOOL (WINAPI *PFN_StackWalk64)(DWORD, HANDLE, HANDLE, LPSTACKFRAME64, PVOID,
+        PREAD_PROCESS_MEMORY_ROUTINE64, PFUNCTION_TABLE_ACCESS_ROUTINE64,
+        PGET_MODULE_BASE_ROUTINE64, PTRANSLATE_ADDRESS_ROUTINE64);
+    typedef BOOL (WINAPI *PFN_SymGetModuleInfo64)(HANDLE, DWORD64, PIMAGEHLP_MODULE64);
+    typedef DWORD64 (WINAPI *PFN_SymGetModuleBase64)(HANDLE, DWORD64);
+    typedef PVOID (WINAPI *PFN_SymFunctionTableAccess64)(HANDLE, DWORD64);
+    typedef BOOL (WINAPI *PFN_SymSetOptions)(DWORD);
+    typedef BOOL (WINAPI *PFN_SymCleanup)(HANDLE);
+    auto pInit = (PFN_SymInitialize)GetProcAddress(dbg, "SymInitialize");
+    auto pWalk = (PFN_StackWalk64)GetProcAddress(dbg, "StackWalk64");
+    auto pModInfo = (PFN_SymGetModuleInfo64)GetProcAddress(dbg, "SymGetModuleInfo64");
+    auto pModBase = (PFN_SymGetModuleBase64)GetProcAddress(dbg, "SymGetModuleBase64");
+    auto pFuncTab = (PFN_SymFunctionTableAccess64)GetProcAddress(dbg, "SymFunctionTableAccess64");
+    auto pSetOpt = (PFN_SymSetOptions)GetProcAddress(dbg, "SymSetOptions");
+    auto pCleanup = (PFN_SymCleanup)GetProcAddress(dbg, "SymCleanup");
+    if (!pInit || !pWalk || !pModInfo || !pModBase || !pFuncTab)
+    {
+        CloseHandle(hf);
+        return;
+    }
+    HANDLE proc = GetCurrentProcess();
+    HANDLE thr = GetCurrentThread();
+    pInit(proc, nullptr, TRUE);
+    if (pSetOpt) pSetOpt(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+
+    CONTEXT ctx = *ep->ContextRecord;
+    STACKFRAME64 frame;
+    ZeroMemory(&frame, sizeof(frame));
+    frame.AddrPC.Offset = (DWORD64)ctx.Eip;
+    frame.AddrPC.Mode = AddrModeFlat;
+    frame.AddrStack.Offset = (DWORD64)ctx.Esp;
+    frame.AddrStack.Mode = AddrModeFlat;
+    frame.AddrFrame.Offset = (DWORD64)ctx.Ebp;
+    frame.AddrFrame.Mode = AddrModeFlat;
+
+    for (int i = 0; i < 32; ++i)
+    {
+        if (!pWalk(IMAGE_FILE_MACHINE_I386, proc, thr, &frame, &ctx,
+                   nullptr, pFuncTab, pModBase, nullptr))
+            break;
+        DWORD64 addr = frame.AddrPC.Offset;
+        if (!addr) break;
+        IMAGEHLP_MODULE64 mi;
+        ZeroMemory(&mi, sizeof(mi));
+        mi.SizeOfStruct = sizeof(mi);
+        const char* mod = "?";
+        DWORD64 base = 0;
+        if (pModInfo(proc, addr, &mi))
+        {
+            mod = mi.ModuleName;
+            base = mi.BaseOfImage;
+        }
+        else
+        {
+            base = pModBase(proc, addr);
+        }
+        unsigned long long off = (base && addr >= base) ? (unsigned long long)(addr - base) : 0ULL;
+        n = snprintf(line, sizeof(line), "#%02d %s + 0x%08llX (addr=0x%08llX)\n",
+                     i, mod, off, (unsigned long long)addr);
+        WriteFile(hf, line, (DWORD)n, &wr, nullptr);
+    }
+    if (pCleanup) pCleanup(proc);
+    CloseHandle(hf);
+#endif
+}
+
+// 进程级 VEH：在所有 SEH / WER 之前拿到崩溃现场。只做原始栈内存转储（不调用堆/加载器），
+// 避免在 heap 已损坏时二次崩溃；事后用 link.map 地址表把栈里的返回地址反查成函数名。
+static LONG CALLBACK CrashVeh(PEXCEPTION_POINTERS ep)
+{
+#ifdef _WIN32
+    if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
+    const DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_STACK_OVERFLOW &&
+        code != EXCEPTION_ILLEGAL_INSTRUCTION && code != EXCEPTION_PRIV_INSTRUCTION &&
+        code != EXCEPTION_INT_DIVIDE_BY_ZERO && code != 0xC0000409)
+        return EXCEPTION_CONTINUE_SEARCH;
+
+    static volatile LONG s_handling = 0;
+    if (InterlockedCompareExchange(&s_handling, 1, 0) != 0) return EXCEPTION_CONTINUE_SEARCH;
+
+    CONTEXT* c = ep->ContextRecord;
+    HMODULE hSelf = GetModuleHandleA(nullptr);
+    DWORD selfBase = (DWORD)(DWORD_PTR)hSelf;
+    DWORD selfSize = 0;
+    {
+        auto* dos = (IMAGE_DOS_HEADER*)hSelf;
+        if (dos->e_magic == IMAGE_DOS_SIGNATURE)
+        {
+            auto* nt = (IMAGE_NT_HEADERS*)((BYTE*)hSelf + dos->e_lfanew);
+            if (nt->Signature == IMAGE_NT_SIGNATURE) selfSize = nt->OptionalHeader.SizeOfImage;
+        }
+    }
+    HANDLE hf = CreateFileA("crash_stack.txt", GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) { InterlockedExchange(&s_handling, 0); return EXCEPTION_CONTINUE_SEARCH; }
+    char line[512];
+    DWORD wr = 0;
+    int n = snprintf(line, sizeof(line),
+        "Code=0x%08lX FaultAddr=0x%08lX EIP=0x%08lX ESP=0x%08lX EBP=0x%08lX SelfBase=0x%08lX SelfSize=0x%08lX\n",
+        (unsigned long)code,
+        (unsigned long)(DWORD_PTR)ep->ExceptionRecord->ExceptionAddress,
+        (unsigned long)c->Eip, (unsigned long)c->Esp, (unsigned long)c->Ebp,
+        (unsigned long)selfBase, (unsigned long)selfSize);
+    WriteFile(hf, line, (DWORD)n, &wr, nullptr);
+
+    // EBP 链
+    DWORD ebp = c->Ebp;
+    n = snprintf(line, sizeof(line), "EBP chain:\n");
+    WriteFile(hf, line, (DWORD)n, &wr, nullptr);
+    for (int i = 0; i < 48 && ebp >= 0x10000; ++i)
+    {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (!VirtualQuery((LPCVOID)ebp, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+            (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || (ebp & 3)) break;
+        DWORD* p = (DWORD*)ebp;
+        DWORD next = p[0], ret = p[1];
+        n = snprintf(line, sizeof(line), "  ebp=0x%08lX ret=0x%08lX\n",
+                     (unsigned long)ebp, (unsigned long)ret);
+        WriteFile(hf, line, (DWORD)n, &wr, nullptr);
+        if (next <= ebp || next - ebp > 0x100000) break;
+        ebp = next;
+    }
+
+    // 从 ESP 起原始的栈 dword（按页校验可读，最多 24KB）
+    DWORD esp = c->Esp & ~3u;
+    const DWORD maxBytes = 24 * 1024;
+    n = snprintf(line, sizeof(line), "Stack raw from ESP=0x%08lX:\n", (unsigned long)esp);
+    WriteFile(hf, line, (DWORD)n, &wr, nullptr);
+    for (DWORD off = 0; off < maxBytes; off += 4)
+    {
+        DWORD addr = esp + off;
+        MEMORY_BASIC_INFORMATION mbi;
+        if (!VirtualQuery((LPCVOID)addr, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+            (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+            break;
+        DWORD v = *(volatile DWORD*)addr;
+        n = snprintf(line, sizeof(line), "  +0x%04lX: %08lX\n", (unsigned long)off, (unsigned long)v);
+        WriteFile(hf, line, (DWORD)n, &wr, nullptr);
+    }
+    CloseHandle(hf);
+    // 保持 s_handling=1：后续若再异常直接交给系统，不重复写
+#endif
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// 崩溃时抢救日志：先 flush 缓冲，再写一次最终日志，然后交回系统默认处理（不吞异常）
+static LONG WINAPI LogOnCrash(EXCEPTION_POINTERS* ep)
+{
+    (void)ep;   // 调用栈已由 VEH(CrashVeh) 先落盘，这里只抢救日志
     g_logStop.store(true);
     fflush(stdout);
     fflush(stderr);
@@ -266,6 +432,17 @@ static void FinalizeLog()
     freopen("NUL", "w", stdout);
     freopen("NUL", "w", stderr);
     remove(rawPath.c_str());
+}
+
+void InstallCrashHandler()
+{
+    static bool s_veh = false;
+    if (!s_veh)
+    {
+        s_veh = true;
+        AddVectoredExceptionHandler(1, CrashVeh);
+    }
+    SetUnhandledExceptionFilter(LogOnCrash);
 }
 
 void ClearLog()
@@ -605,7 +782,8 @@ std::string ResAssetsPath(const char* rel)
     std::string r = k_assetsDir;
     if (!rel || !*rel) return r;
     if (!r.empty() && r[r.size() - 1] != '\\' && r[r.size() - 1] != '/') r += "\\";
-    return r + rel;
+    // 与 ResDataPath 一致：安卓/iOS 只认 '/'，历史调用点里的 "data/npk\\xxx.bin" 必须在这一层收敛。
+    return ToSlash(r + rel);
 }
 
 // ===========================================================================

@@ -397,6 +397,8 @@ void NpcDialog::Open(const std::string& npcName, int avatarId, const std::string
 {
     npcName_ = npcName;
     open_ = true;
+    dragReady_ = false;
+    dragging_ = false;
     openTick_ = SDL_GetTicks();
 
     const std::string t = talk.empty() ? std::string(NpcDialogData::DefaultTalk()) : talk;
@@ -414,6 +416,8 @@ void NpcDialog::Close()
 {
     if (!open_) return;
     open_ = false;
+    dragReady_ = false;
+    dragging_ = false;
     Log("[NPC] 关闭对话 名称=%s\n", npcName_.c_str());
 }
 
@@ -462,6 +466,12 @@ void NpcDialog::Layout()
     if (rect_.x + rect_.w > screenW_) rect_.x = std::max(0, screenW_ - rect_.w);
     if (rect_.y + rect_.h > screenH_) rect_.y = std::max(0, screenH_ - rect_.h);
 
+    SyncControlsToRect();
+}
+
+// 拖动后把关闭按钮和菜单按钮的命中框/显示坐标同步到新的 rect_ 位置
+void NpcDialog::SyncControlsToRect()
+{
     // 关闭按钮：创建关闭按钮1(-5,357) → x = 534-25+(-5) = 504，y = 头像区 + 7
     if (closeBtn_)
     {
@@ -469,7 +479,6 @@ void NpcDialog::Layout()
         closeBtn_->SetBounds(rect_.x + 504, rect_.y + avatarArea_ + 7,
                              cr.w > 0 ? cr.w : 25, cr.h > 0 ? cr.h : 25);
     }
-
     LayoutMenu();
 }
 
@@ -540,6 +549,48 @@ bool NpcDialog::HandleEvent(const SDL_Event& e)
         return true;
     }
 
+    // lua 允许按住对话窗空白处左键拖动
+    if (e.type == SDL_MOUSEMOTION && (dragReady_ || dragging_))
+    {
+        if (!(e.motion.state & SDL_BUTTON_LMASK))
+        {
+            dragReady_ = false;
+            dragging_ = false;
+        }
+        else
+        {
+            const int dx = mx - dragStartX_;
+            const int dy = my - dragStartY_;
+            if (!dragging_)
+            {
+                if (dx <= -4 || dx >= 4 || dy <= -4 || dy >= 4)
+                {
+                    dragging_ = true;
+                    dragReady_ = false;
+                }
+            }
+            if (dragging_)
+            {
+                rect_.x = mx - dragOffX_;
+                rect_.y = my - dragOffY_;
+                SyncControlsToRect();
+            }
+            return true;
+        }
+    }
+
+    // 拖动结束：吞掉弹起，避免误触关闭按钮/菜单/文本链接/无选项关窗
+    if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT)
+    {
+        if (dragging_)
+        {
+            dragging_ = false;
+            dragReady_ = false;
+            return true;
+        }
+        dragReady_ = false;
+    }
+
     // ① 关闭按钮（lua 创建关闭按钮1：左键弹起 → 父控件置可见(false)）
     if (closeBtn_ && closeBtn_->HandleEventAt(e, mx, my)) return true;
 
@@ -547,12 +598,20 @@ bool NpcDialog::HandleEvent(const SDL_Event& e)
     for (WasButton* b : btnList_)
         if (b->HandleEventAt(e, mx, my)) return true;
 
-    // ②.5 模态：窗口内的左键「按下」也必须吞掉。
+    // ②.5 模态：窗口内的左键「按下」也必须吞掉，并作为拖动待命点。
     //   地图的点击行走是在 SDL_MOUSEBUTTONDOWN 触发的（main.cpp 的 2541 段），
     //   原来只有「弹起」在这里处理，按下会 return false 漏下去 → 点面板空白处人物就走了。
     if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT
         && InRect(rect_, mx, my))
+    {
+        dragReady_ = true;
+        dragging_ = false;
+        dragStartX_ = mx;
+        dragStartY_ = my;
+        dragOffX_ = mx - rect_.x;
+        dragOffY_ = my - rect_.y;
         return true;
+    }
 
     // ③ 文本里的 #m(...) 链接（任务追踪.lua:130 文本回调左键弹起 同款）
     if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT)

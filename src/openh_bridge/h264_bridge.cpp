@@ -92,12 +92,15 @@ int H264_Init(const char* iniPath)
 
     if (ReadInt(ini, "H264", "Enable", 1) == 0)
     {
-        g_err = "配置 [H264] Enable=0，已跳过 openh.dll 加载";
+        g_err = "配置 [H264] Enable=0，已跳过 ggulua.dll 加载";
         return 0;
     }
 
     openh::BridgeConfig cfg;
-    cfg.dllPath        = ReadStr(ini, "H264", "DllPath", "");
+    cfg.dllPath        = ReadStr(ini, "H264", "DllPath", "ggulua.dll");
+    /* 旧配置兼容：历史版本 ini 写的是 openh.dll，统一按新文件名 ggulua.dll 加载 */
+    if (cfg.dllPath.empty() || _stricmp(cfg.dllPath.c_str(), "openh.dll") == 0)
+        cfg.dllPath = "ggulua.dll";
     /* 连接参数一律用编译内置值，忽略 ini 里的 Host/Port/Account/Password/Yzm */
 #ifdef GDXY2_RELEASE
     /* 正式版（was_test_rel.exe）：连内置的线上服务器地址，保持不变 */
@@ -124,7 +127,7 @@ int H264_Init(const char* iniPath)
     std::string err;
     if (!openh::Client::Get().Init(cfg, &err))
     {
-        g_err = err.empty() ? "openh.dll 初始化失败" : err;
+        g_err = err.empty() ? "ggulua.dll 初始化失败" : err;
         return 0;
     }
 
@@ -156,7 +159,15 @@ void H264_Shutdown(void)
         SetEvent(g_stopEvt);
         if (g_thread)
         {
-            WaitForSingleObject(g_thread, 5000);
+            // 必须等后台 Tick 线程真正退出后再 Shutdown/卸载 DLL：
+            // 旧代码等 5 秒超时后照样 CloseHandle + Shutdown，Tick 还在 DLL 里时
+            // 并发走 ShutdownAll/FreeLibrary，关闭窗口时偶发 APPCRASH（ntdll）。
+            DWORD wr = WaitForSingleObject(g_thread, 15000);
+            if (wr == WAIT_TIMEOUT)
+            {
+                OutputDebugStringA("[H264] 后台线程 15 秒未退出，跳过 DLL 清理（进程退出由系统回收）\n");
+                return;   // 不 CloseHandle、不 Shutdown，避免和仍在 Tick 的线程并发
+            }
             CloseHandle(g_thread);
             g_thread = NULL;
         }

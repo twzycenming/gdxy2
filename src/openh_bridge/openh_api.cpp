@@ -1,9 +1,9 @@
 /*
- * openh.dll 动态加载器。
+ * ggulua.dll 动态加载器。
  *
  * 只做一件事：把 DLL 里全部业务导出取成函数指针，填进 OpenhApi。
  * 加载顺序刻意优先 exe 同级目录，原因：
- *   DLL 热更新要把「服务端下发的 openh_update.dll」覆盖到「正在用的 openh.dll」，
+ *   DLL 热更新要把「服务端下发的 ggulua_update.dll」覆盖到「正在用的 ggulua.dll」，
  *   两者必须同目录才好原子替换；如果 DLL 散落在 src\h264 下，下载文件却落在
  *   exe 目录（DLL 落盘用的是相对当前工作目录），替换会找不到文件。
  */
@@ -58,7 +58,7 @@ static bool TryLoad(const char* path, OpenhApi* out, char* errText, int errLen)
 #undef OPENH_RESOLVE
 
     if (out->missing > 0 && errText && errLen > 0)
-        _snprintf(errText, errLen, "openh.dll 已加载但缺少 %d 个导出: %s", out->missing, out->path);
+        _snprintf(errText, errLen, "ggulua.dll 已加载但缺少 %d 个导出: %s", out->missing, out->path);
     return true;
 }
 
@@ -87,10 +87,10 @@ bool OpenhLoad(const char* dllPath, OpenhApi* out, char* errText, int errLen)
     }
     else
     {
-        _snprintf(list[count], MAX_PATH, "%sopenh.dll", exeDir);           list[count][MAX_PATH - 1] = 0; count++;
-        _snprintf(list[count], MAX_PATH, "%sh264\\openh.dll", exeDir);     list[count][MAX_PATH - 1] = 0; count++;
-        _snprintf(list[count], MAX_PATH, "%ssrc\\h264\\openh.dll", exeDir); list[count][MAX_PATH - 1] = 0; count++;
-        _snprintf(cand, MAX_PATH, "openh.dll");
+        _snprintf(list[count], MAX_PATH, "%sggulua.dll", exeDir);           list[count][MAX_PATH - 1] = 0; count++;
+        _snprintf(list[count], MAX_PATH, "%sh264\\ggulua.dll", exeDir);     list[count][MAX_PATH - 1] = 0; count++;
+        _snprintf(list[count], MAX_PATH, "%ssrc\\h264\\ggulua.dll", exeDir); list[count][MAX_PATH - 1] = 0; count++;
+        _snprintf(cand, MAX_PATH, "ggulua.dll");
         _snprintf(list[count], MAX_PATH, "%s", cand); list[count][MAX_PATH - 1] = 0; count++;
     }
 
@@ -110,7 +110,7 @@ bool OpenhLoad(const char* dllPath, OpenhApi* out, char* errText, int errLen)
             if (tried[0]) strncat(tried, " | ", sizeof(tried) - strlen(tried) - 1);
             strncat(tried, list[i], sizeof(tried) - strlen(tried) - 1);
         }
-        _snprintf(errText, errLen, "openh.dll 加载失败，已尝试: %s", tried);
+        _snprintf(errText, errLen, "ggulua.dll 加载失败，已尝试: %s", tried);
     }
     return false;
 }

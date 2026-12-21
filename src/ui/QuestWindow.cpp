@@ -526,6 +526,8 @@ bool QuestWindow::HandleEvent(const SDL_Event& e)
     case SDL_MOUSEWHEEL:    inputs::Mouse(&mx, &my);       break;
     default:                return false;
     }
+    // 悬停行高亮需要持续跟随鼠标（移出列表/窗口时由 TreeList 自己清掉焦点行）
+    if (e.type == SDL_MOUSEMOTION) tree_.HandleEvent(e);
     if (!IsInWindow(mx, my)) return false;      // 点窗口外：照 lua，不拦截（地图/聊天栏照常）
 
     if (closeBtn_ && closeBtn_->HandleEvent(e)) return true;
@@ -554,7 +556,8 @@ bool QuestWindow::HandleEvent(const SDL_Event& e)
             return true;
         }
     }
-    return true;   // 窗口内的点击不再传给地图
+    // 空白处左键按下返回 false：保留基类刚设好的拖窗待命（被控件认领的事件前面已 return true）
+    return false;
 }
 
 void QuestWindow::RenderBackdrop()

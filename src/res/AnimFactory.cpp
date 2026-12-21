@@ -7,7 +7,11 @@
 #include "res/ResLoad.h"
 #include <cstdlib>
 #include <cstring>
+#include <cstdio>
+#include <map>
+#include <string>
 #include <vector>
+#include "utils.hpp"
 
 // ==================== 判断 "0x..." 形式的 WDF 哈希 ====================
 static bool LooksLikeHexId(const char* s, uint32_t* outId)
@@ -78,6 +82,83 @@ std::unique_ptr<HeroAnim> CreateCharacter(SDL_Renderer* renderer, int charId, bo
 struct NpcMapEntry { int mapId; int shape; const char* name; int x; int y; int dir; const char* script; const char* category; };
 #include "../core/NpcMapData.inc"
 
+// ==================== ③-1 地图 NPC 坐标覆盖（assets/data/npc_pos.ini） ====================
+// 原 NpcMapData.dat 加密+签名，运行时不可改；这里把游戏内 GM 调好的坐标写到可写覆盖表，
+// 下次建图（以及小地图 / 导出）时优先使用覆盖坐标。
+// 文件行格式：表行索引|地图编号|x|y(底边起算格)|NPC名称
+namespace {
+
+struct NpcPosOverride
+{
+    int         mapId = 0;
+    int         x = 0;
+    int         y = 0;
+    std::string name;
+};
+
+std::string NpcPosOverridePath()
+{
+#if defined(_WIN32)
+    return ResDataPathGbk("npc_pos.ini");
+#else
+    return ResDataPath("npc_pos.ini");
+#endif
+}
+
+std::string TrimNpcOv(std::string s)
+{
+    while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '\t'))
+        s.pop_back();
+    size_t p = 0;
+    while (p < s.size() && (s[p] == ' ' || s[p] == '\t')) ++p;
+    return s.substr(p);
+}
+
+std::map<int, NpcPosOverride> LoadNpcPosOverrides()
+{
+    std::map<int, NpcPosOverride> out;
+    FILE* f = std::fopen(NpcPosOverridePath().c_str(), "rb");
+    if (!f) return out;
+    char line[1024];
+    while (std::fgets(line, sizeof(line), f))
+    {
+        std::string s = TrimNpcOv(line);
+        if (s.empty() || s[0] == '#' || s[0] == ';') continue;
+        int idx = -1, mid = 0, x = 0, y = 0;
+        if (std::sscanf(s.c_str(), "%d|%d|%d|%d", &idx, &mid, &x, &y) != 4) continue;
+        if (idx < 0 || mid <= 0) continue;
+        NpcPosOverride o;
+        o.mapId = mid;
+        o.x = x;
+        o.y = y;
+        // 第 4 个 '|' 后面是备注名（只用于人工查看；解析失败不影响坐标）
+        size_t p = 0;
+        for (int k = 0; k < 4; ++k)
+        {
+            p = s.find('|', p);
+            if (p == std::string::npos) break;
+            ++p;
+        }
+        if (p != std::string::npos && p <= s.size()) o.name = s.substr(p);
+        out[idx] = o;
+    }
+    std::fclose(f);
+    return out;
+}
+
+bool NpcOverrideFor(int tableIndex, int mapId,
+                    const std::map<int, NpcPosOverride>& ov,
+                    int* x, int* y)
+{
+    auto it = ov.find(tableIndex);
+    if (it == ov.end() || it->second.mapId != mapId) return false;
+    *x = it->second.x;
+    *y = it->second.y;
+    return true;
+}
+
+}  // namespace
+
 // 本工程自己那批「会走的 NPC」：按用户要求不改成站桩。
 //   · 神秘仙人（Stealth：平时隐身、定时显形走动）也放到长安(1001)
 //   · 模拟玩家（Player：自己寻路乱逛、点他就跟着走）分成两拨：
@@ -109,22 +190,27 @@ static const NpcConfig kExtraNpcsChangan[] = {
 std::vector<NpcInfo> CreateNpcsForMap(int mapId, int mapTileH)
 {
     std::vector<NpcInfo> npcs;
+    const std::map<int, NpcPosOverride> posOv = LoadNpcPosOverrides();
     for (int i = 0; i < kNpcMapTableCount; ++i) {
         const NpcMapEntry& e = kNpcMapTable[i];
         if (e.mapId != mapId) continue;
+        int ex = e.x, ey = e.y;
+        NpcOverrideFor(i, e.mapId, posOv, &ex, &ey);
         NpcConfig cfg{};
         cfg.id        = (e.shape > 0) ? e.shape : 37;   // 外形缺失时按 lua getshapeid 回落 37
         cfg.name      = e.name;
-        cfg.tileX     = (float)e.x;
+        cfg.tileX     = (float)ex;
         // lua 地图\NPC.lua:29  self.y = math.floor((map.高度 - t.Y) * 20)：
         // npc.lua 的 Y 是「从地图底边算的格」，本工程世界坐标是顶部原点，这里翻一次
-        cfg.tileY     = (float)((mapTileH > 0) ? (mapTileH - e.y) : e.y);
+        cfg.tileY     = (float)((mapTileH > 0) ? (mapTileH - ey) : ey);
         cfg.direction = e.dir;
         cfg.type      = (int)NpcType::Static;
         cfg.script    = e.script;
         cfg.category  = e.category;
         NpcInfo n;
         n.Init(cfg);
+        n.mapNpcIndex = i;
+        n.mapNpcMapId = mapId;
         npcs.push_back(std::move(n));
     }
     if (mapId == 1208) {   // 出生图额外挂上本工程那批会走的 NPC
@@ -157,14 +243,17 @@ std::vector<NpcTableRow> AllNpcEntries()
 {
     std::vector<NpcTableRow> v;
     v.reserve(kNpcMapTableCount);
+    const std::map<int, NpcPosOverride> posOv = LoadNpcPosOverrides();
     for (int i = 0; i < kNpcMapTableCount; ++i)
     {
         const NpcMapEntry& e = kNpcMapTable[i];
+        int ex = e.x, ey = e.y;
+        NpcOverrideFor(i, e.mapId, posOv, &ex, &ey);
         NpcTableRow r;
         r.mapId = e.mapId;
         r.name  = e.name ? e.name : "";
-        r.x     = e.x;
-        r.y     = e.y;
+        r.x     = ex;
+        r.y     = ey;
         r.script = e.script ? e.script : "";
         v.push_back(r);
     }
@@ -175,19 +264,84 @@ std::vector<NpcTableRow> AllNpcEntries()
 std::vector<MiniMapNpcMark> GetMiniMapNpcs(int mapId, int mapTileH)
 {
     std::vector<MiniMapNpcMark> list;
+    const std::map<int, NpcPosOverride> posOv = LoadNpcPosOverrides();
     for (int i = 0; i < kNpcMapTableCount; ++i)
     {
         const NpcMapEntry& e = kNpcMapTable[i];
         if (e.mapId != mapId) continue;
+        int ex = e.x, ey = e.y;
+        NpcOverrideFor(i, e.mapId, posOv, &ex, &ey);
         MiniMapNpcMark m;
         m.name = e.name ? e.name : "";
         m.category = (e.category && *e.category) ? e.category : "普通";
-        m.tileX = (float)e.x;
+        m.tileX = (float)ex;
         // npc.lua 的 y 从地图底边算；小地图缩略图和主角点都是顶部起算
-        m.tileY = (float)((mapTileH > 0) ? (mapTileH - e.y) : e.y);
+        m.tileY = (float)((mapTileH > 0) ? (mapTileH - ey) : ey);
         list.push_back(std::move(m));
     }
     return list;
+}
+
+bool SaveNpcPositionOverride(int mapId, int tableIndex, const std::string& name,
+                             int x, int bottomY, std::string* err)
+{
+    if (mapId <= 0 || tableIndex < 0)
+    {
+        if (err) *err = "不是地图配置表中的 NPC，无法保存";
+        return false;
+    }
+    if (x < 0 || bottomY < 0)
+    {
+        if (err) *err = "坐标不能为负数";
+        return false;
+    }
+
+    std::map<int, NpcPosOverride> ov = LoadNpcPosOverrides();
+    auto old = ov.find(tableIndex);
+    if (old != ov.end() && old->second.mapId != mapId)
+    {
+        if (err) *err = "覆盖表行索引与地图编号冲突";
+        return false;
+    }
+
+    NpcPosOverride o;
+    o.mapId = mapId;
+    o.x = x;
+    o.y = bottomY;
+    o.name = name;
+    for (size_t i = 0; i < o.name.size(); ++i)
+        if (o.name[i] == '|' || o.name[i] == '\r' || o.name[i] == '\n') o.name[i] = ' ';
+    ov[tableIndex] = o;
+
+    const std::string path = NpcPosOverridePath();
+    const std::string tmp = path + ".tmp";
+    FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f)
+    {
+        if (err) *err = "无法写入覆盖文件";
+        return false;
+    }
+    std::fprintf(f, "# NPC 坐标覆盖配置（游戏内 GM 动画边框编辑，Alt+S 自动保存）\n");
+    std::fprintf(f, "# 格式: 表行索引|地图编号|x|y(地图底边起算，20px 格)|NPC名称\n");
+    for (auto& kv : ov)
+        std::fprintf(f, "%d|%d|%d|%d|%s\n", kv.first, kv.second.mapId,
+                     kv.second.x, kv.second.y, kv.second.name.c_str());
+    bool writeOk = (std::fflush(f) == 0) && !std::ferror(f);
+    std::fclose(f);
+    if (!writeOk)
+    {
+        std::remove(tmp.c_str());
+        if (err) *err = "写入覆盖文件失败";
+        return false;
+    }
+    std::remove(path.c_str());
+    if (std::rename(tmp.c_str(), path.c_str()) != 0)
+    {
+        std::remove(tmp.c_str());
+        if (err) *err = "替换覆盖文件失败";
+        return false;
+    }
+    return true;
 }
 
 // ==================== ④ 战斗敌人名单 ====================

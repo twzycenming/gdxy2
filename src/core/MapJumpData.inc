@@ -31,5 +31,6 @@ static std::vector<MapJumpEntry> BuildMapJumpTable()
     return v;
 }
 
-static const std::vector<MapJumpEntry> kMapJumpTable = BuildMapJumpTable();
+// 注意：可写（GM 传送点坐标编辑保存后同步更新内存，避免本局回图又跳回旧坐标）
+static std::vector<MapJumpEntry> kMapJumpTable = BuildMapJumpTable();
 static const int kMapJumpRowCount = (int)kMapJumpTable.size();

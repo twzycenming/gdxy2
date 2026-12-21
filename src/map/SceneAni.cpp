@@ -96,8 +96,8 @@ bool EnsurePacks()
 {
     if (g_packsInit) return g_packsOk;
     g_packsInit = true;
-    const std::string a = ResAssetsPath("resource.npk");
-    const std::string b = ResAssetsPath("resource_1.npk");
+    const std::string a = ResAssetsPath("data/npk/resource.npk");
+    const std::string b = ResAssetsPath("data/npk/resource_1.npk");
     g_packsOk = g_packs.Open(a, b);
     Log("[SCENEANI] npk: %s %s | %s %s | 包数 %d\n",
         a.c_str(), g_packs.PackCount() >= 1 ? "OK" : "FAIL",
@@ -277,25 +277,25 @@ bool Layer::Load(SDL_Renderer* renderer, int mapId)
     // 默认：全量表（scene_ani_v3_full493.bin，493 条 / 去重后 413 实例），
     // 坐标与 1464_493条_字节码真值.csv 的 x(像素)/y(像素) 完全同源。
     // GDXY2_SCENEANI_BASE=1 时改为只加载 27 条"坐标写全"的基线表，仅作对照。
-    std::string rel = "scene_ani_export\\scene_ani_v3_full493.bin";
+    std::string rel = "data/npk/scene_ani_v3_full493.bin";
     {
         static const int kBase = [] {
             const char* v = getenv("GDXY2_SCENEANI_BASE"); return (v && *v && *v != '0') ? 1 : 0; }();
-        if (kBase) rel = "scene_ani_export\\scene_ani_v3.bin";
+        if (kBase) rel = "data/npk/scene_ani_v3.bin";
     }
     // full493 只含 1464。其它地图（F12 地图跳转下来验证用）改读全量表 scene_ani_all.bin，
     // 里面是 script.npk 导出的全部 239 张新格式地图、8212 条装饰。
-    if (!FileHasMap(rel.c_str(), mapId) && FileHasMap("scene_ani_export\\scene_ani_all.bin", mapId))
-        rel = "scene_ani_export\\scene_ani_all.bin";
+    if (!FileHasMap(rel.c_str(), mapId) && FileHasMap("data/npk/scene_ani_all.bin", mapId))
+        rel = "data/npk/scene_ani_all.bin";
     std::vector<uint8_t> buf = ReadFile(ResAssetsPath(rel.c_str()).c_str());
     if (buf.size() < 8 || memcmp(buf.data(), "SAI1", 4) != 0)
     {
-        rel = "scene_ani_export\\scene_ani_v2.bin";
+        rel = "data/npk/scene_ani_v2.bin";
         buf = ReadFile(ResAssetsPath(rel.c_str()).c_str());
     }
     if (buf.size() < 8 || memcmp(buf.data(), "SAI1", 4) != 0)
     {
-        rel = "scene_ani_export\\scene_ani_default.bin";   // 回退
+        rel = "data/npk/scene_ani_default.bin";   // 回退
         buf = ReadFile(ResAssetsPath(rel.c_str()).c_str());
     }
     dataFile_ = rel;
@@ -1041,12 +1041,12 @@ void ListMaps(std::vector<std::pair<int, int>>& out)
     out.clear();
     std::unordered_map<int, int> cnt;
     int total = 0;
-    ForEachRecord("scene_ani_export\\scene_ani_all.bin",
+    ForEachRecord("data/npk/scene_ani_all.bin",
                   [&](int mid, int, int, const std::string&) { ++cnt[mid]; ++total; });
 
     // 1464 用的是手工校过坐标的 full493 表，条数以它为准（覆盖全量表里的 134 条）
     int n493 = 0, mid493 = 0;
-    ForEachRecord("scene_ani_export\\scene_ani_v3_full493.bin",
+    ForEachRecord("data/npk/scene_ani_v3_full493.bin",
                   [&](int mid, int, int, const std::string&) { ++n493; mid493 = mid; });
     if (n493 > 0 && mid493 > 0) cnt[mid493] = n493;
 
@@ -1061,8 +1061,8 @@ bool FirstInstance(int mapId, int* px, int* py, std::string* name)
 {
     bool found = false;
     // 先查 1464 的校过坐标表，再查全量表
-    const char* files[2] = { "scene_ani_export\\scene_ani_v3_full493.bin",
-                             "scene_ani_export\\scene_ani_all.bin" };
+    const char* files[2] = { "data/npk/scene_ani_v3_full493.bin",
+                             "data/npk/scene_ani_all.bin" };
     for (int fi = 0; fi < 2 && !found; ++fi)
     {
         ForEachRecord(files[fi], [&](int mid, int y, int x, const std::string& path) {

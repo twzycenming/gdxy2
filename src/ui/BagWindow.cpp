@@ -356,8 +356,9 @@ bool BagWindow::Init(SDL_Renderer* r, const RoleInfo* role, int screenW, int scr
     if (stallBtn_)
     {
         stallBtn_->OnClick = [this]() {
-            ShowToast("摆摊功能尚未移植");
-            Log("[BAG] 点击 摆摊 按钮（lua: 角色_摆摊出摊，本工程未接入）\n");
+            Log("[BAG] 点击 摆摊 按钮\n");
+            if (OnStall) OnStall();
+            else ShowToast("摆摊功能尚未移植");
         };
     }
 

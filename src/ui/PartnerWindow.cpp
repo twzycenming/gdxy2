@@ -362,22 +362,19 @@ void PartnerWindow::Render()
 
 bool PartnerWindow::HandleEvent(const SDL_Event& e)
 {
-    bool consumed = UIWindow::HandleEvent(e);
-    if (!IsOpen()) return consumed;
+    // 基类负责：点中激活、左键空白处拖动窗口、右键关闭窗口。
+    // 注意不能在空白处把左键按下标成 consumed，否则 UIManager 会撤销拖窗待命。
+    const bool baseConsumed = UIWindow::HandleEvent(e);
+    if (!IsOpen()) return baseConsumed;
+    if (baseConsumed) return true;
 
     const int mx = (e.type == SDL_MOUSEMOTION) ? e.motion.x :
                    (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) ? e.button.x : -1;
     const int my = (e.type == SDL_MOUSEMOTION) ? e.motion.y :
                    (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) ? e.button.y : -1;
 
-    // ★ 不许穿透到地图：只要左键**按在窗口矩形内**（底图 / 列表行 / 空白处都算），这一下就吃掉。
-    //   必须放在 IsActive() 早退之前 —— 第一次点进来时本窗口还没被激活（基类只是在这一下把它设成
-    //   活动窗口，返回值仍是 false），不放这里的话这一下会继续走到 main.cpp 的「点击地图寻路」，
-    //   角色就朝窗口下面的地面走了（= 穿透）。
-    const bool inWin = (mx >= 0 && my >= 0 && IsInWindow(mx, my));
-    if (inWin && e.type == SDL_MOUSEBUTTONDOWN) consumed = true;
-
-    if (!IsActive()) return consumed;
+    if (!IsActive()) return false;
+    bool consumed = false;
 
     consumed |= closeBtn_.HandleEvent(e);
 

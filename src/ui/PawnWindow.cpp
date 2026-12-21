@@ -36,8 +36,7 @@ SDL_Texture* FrameTex(Was& w)
 
 PawnWindow::~PawnWindow()
 {
-    for (auto& kv : icons_)
-        if (kv.second) kv.second->Release();
+    // icons_ 是 unique_ptr 容器：clear() 自动 delete，不能调 Image::Release() 二次 delete
     icons_.clear();
 }
 
