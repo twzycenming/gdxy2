@@ -66,10 +66,16 @@ struct NpcInfo {
     int         mapNpcMapId = 0;
     NpcType     type = NpcType::Static;
     float       wanderRadius = 0.0f;
-    float       worldX = 0.0f, worldY = 0.0f;
+    // 坐标口径（运行时统一用世界坐标，y 从地图顶部起算）：
+//   worldX/worldY        = 格（= heroWorldX/20、heroWorldY/20 同一套）
+//   home/spawn/destX/Y   = 像素（= 格×20，与 heroWorldX/heroWorldY 同单位）
+//   两者互相换算只差 ×20 / ÷20。
+//   配置表里的「角色显示坐标」是 y 从底边起算（信息栏/小地图/lua 口径），
+//   由 Anim::CreateNpcsForMap 在 Init 前按 mapTileH - y 翻成这里的顶部起算世界坐标。
+float       worldX = 0.0f, worldY = 0.0f;
     float       homeX = 0.0f,  homeY = 0.0f;
-    float       spawnX = 0.0f, spawnY = 0.0f;
-    float       destX = 0.0f,  destY = 0.0f;
+    float       spawnX = 0.0f, spawnY = 0.0f;   // 像素（= 格×20）
+    float       destX = 0.0f,  destY = 0.0f;    // 像素（= 格×20）
     int         direction = 0;
     std::unique_ptr<HeroAnim> sprite;   // 动画包，由 Anim::CreateCharacter 创建（靠近时才加载）
     bool loaded = false;
@@ -120,6 +126,7 @@ struct NpcInfo {
     StealthPhase stealthPhase = StealthPhase::Hidden;
     float stealthTimer = 0.0f;
     int lastTriggerMinute = -1;
+    bool stealthForceShown = false;   // GM 面板「神秘仙人」强制显示：边沿检测，关掉时复位回定时空闲
 
     // ---- 任务怪（lua 服务端 地图:添加NPC 的动态 NPC）----
     //   lua：地图/地图.lua:201 添加NPC（t.动态=true）+ 123 地图:更新 里 v.时间 递减，<=0 就删除
@@ -150,6 +157,13 @@ struct NpcInfo {
     int         remoteDir8   = -1;   // 远端上报的八方向朝向（-1=还没收到，退化为按插值向量估）
     int         remoteMapId  = 0;                            // 对方此刻所在图号（跟随队长跨图要用）
     float       remoteTargetX = 0.0f, remoteTargetY = 0.0f;   // 目标（格坐标）
+    // 远端真人上报速度（格/秒）与上次上报信息：两次上报之间按速度外推，
+    // 让远端角色像本地角色一样逐帧连续移动（否则 10/20Hz 位置一跳一跳，跟随者也会抖）
+    float       remoteVX = 0.0f, remoteVY = 0.0f;
+    float       remoteLastTx = 0.0f, remoteLastTy = 0.0f;
+    unsigned    remoteLastMs = 0;
+    int         remoteIsTeamLeader = 0;   // 对方是否处于队长状态（多开跟随只允许点队长）
+    std::string remoteTitle;              // 对方当前称谓（远端头顶显示，空=无）
     unsigned    remoteBattleId = 0;   // 对方这场战斗的标识（跟随者据此判定「要跟队长一起进战斗」）
     int         remotePetShape = 0;   // 对方参战召唤兽外形（战斗站位用）
     std::string remotePetName;        // 召唤兽名字（战斗里显示在召唤兽脚下）

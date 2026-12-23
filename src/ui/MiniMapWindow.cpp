@@ -42,6 +42,12 @@ bool MiniMapWindow::Init(SDL_Renderer* renderer)
     if (ReadLoose("gires/scene/point.tca", bytes))
         heroPoint_.LoadFromMemory(renderer, bytes.data(), bytes.size());
 
+    bytes.clear();
+    if (ReadLoose("gires/scene/抵达.tcp", bytes))
+        destIcon_.LoadFromMemory(renderer, bytes.data(), bytes.size());
+    else
+        Log("[MINIMAP] 目的地素材缺失: gires/scene/抵达.tcp\n");
+
     // lua 界面_小地图.lua：分类='传送' 的 NPC 不画名字，画 gires3/button/驿站.tcp
     bytes.clear();
     if (ReadLoose("gires3/button/驿站.tcp", bytes))
@@ -68,9 +74,9 @@ bool MiniMapWindow::Init(SDL_Renderer* renderer)
     filters_[3].OnToggle = [this](bool on) { filterTask_ = on; };
     filters_[4].OnToggle = [this](bool on) { filterBusiness_ = on; };
 
-    Log("[MINIMAP] 初始化 底图=%d 主角点=%d 关闭=%d\n",
+    Log("[MINIMAP] 初始化 底图=%d 主角点=%d 抵达=%d 关闭=%d\n",
         bgFrame_.GetFrame(0) ? 1 : 0, heroPoint_.GetFrame(0) ? 1 : 0,
-        closeBtn_.GetRect().w);
+        destIcon_.GetFrame(0) ? 1 : 0, closeBtn_.GetRect().w);
     return true;
 }
 
@@ -166,6 +172,10 @@ bool MiniMapWindow::ToggleCurrent(int mapId, int mapPixelW, int mapPixelH,
     heroX_ = heroTileX;
     heroY_ = heroTopTileY;
     hoverInMap_ = false;              // 重新打开时先清掉上一次残留的悬停坐标
+    hasDest_ = false;                 // 重新打开 → 旧路径/目的地不保留
+    pathDots_.clear();
+    destX_ = destY_ = 0.0f;
+    moving_ = false;
 
     if (!LoadMapImage(mapId))
     {
@@ -194,6 +204,10 @@ bool MiniMapWindow::OpenPreview(int mapId, int mapPixelW, int mapPixelH,
     previewMode_ = true;
     hasHero_ = false;
     hoverInMap_ = false;              // 重新打开时先清掉上一次残留的悬停坐标
+    hasDest_ = false;
+    pathDots_.clear();
+    destX_ = destY_ = 0.0f;
+    moving_ = false;
 
     if (!LoadMapImage(mapId))
     {
@@ -214,6 +228,41 @@ void MiniMapWindow::Update()
 {
     closeBtn_.Update();
     for (auto& f : filters_) f.Update();
+}
+
+// 主角实时位置（顶部起算的格子坐标，口径同 ToggleCurrent 的 heroX_/heroY_）
+void MiniMapWindow::UpdateHeroTile(float heroTileX, float heroTopTileY)
+{
+    if (!IsOpen()) return;
+    hasHero_ = true;
+    heroX_ = heroTileX;
+    heroY_ = heroTopTileY;
+}
+
+void MiniMapWindow::SetMoving(bool moving)
+{
+    moving_ = moving;
+}
+
+// 路径点/目的地（世界像素）→ 小地图区域本地像素（除以缩小比例：× thumb/mapPixel）
+void MiniMapWindow::SetPath(bool hasDest, const std::vector<std::pair<float,float>>& dotWorldPx,
+                            float destWorldX, float destWorldY)
+{
+    pathDots_.clear();
+    hasDest_ = hasDest;
+    if (!hasDest || mapPixelW_ <= 0 || mapPixelH_ <= 0 || thumbW_ <= 0 || thumbH_ <= 0)
+    {
+        destX_ = destY_ = 0.0f;
+        return;
+    }
+
+    const float sx = (float)thumbW_ / (float)mapPixelW_;
+    const float sy = (float)thumbH_ / (float)mapPixelH_;
+    pathDots_.reserve(dotWorldPx.size());
+    for (const auto& p : dotWorldPx)
+        pathDots_.push_back(std::make_pair(p.first * sx, p.second * sy));
+    destX_ = destWorldX * sx;
+    destY_ = destWorldY * sy;
 }
 
 // lua 地图区域:获得鼠标(x,y)：
@@ -253,6 +302,21 @@ void MiniMapWindow::DrawMapArea()
     }
 
     DrawNpcMarks();   // lua 小地图:显示() 先画 NPC 精灵，地图区域的主角点后画
+
+    // lua 地图区域:显示 → if __rol.是否移动 and self.目的地 then 画路径红点 + 抵达标记
+    if (moving_ && hasDest_)
+    {
+        // 路径精灵 = SDL.精灵(0,0,0,4,4):置颜色(255,0,0) → 4x4 纯红方块
+        for (const auto& p : pathDots_)
+            UiDraw::Fill(renderer, x + (int)p.first, y + (int)p.second, 4, 4, 255, 0, 0, 255);
+
+        // 目标精灵 = gires/scene/抵达.tcp :置中心(9,27) → 左上有 (x - 9, y - 27)
+        if (destIcon_.GetFrame(0))
+        {
+            destIcon_.SetAnchor(Was::Anchor::TopLeft);
+            destIcon_.Render(renderer, x + (int)destX_ - 9, y + (int)destY_ - 27);
+        }
+    }
 
     if (hasHero_ && mapPixelW_ > 0 && mapPixelH_ > 0 && thumbW_ > 0 && thumbH_ > 0)
     {

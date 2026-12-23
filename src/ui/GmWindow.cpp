@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
 namespace
@@ -32,6 +33,7 @@ GmWindow::GmWindow() = default;
 
 GmWindow::~GmWindow()
 {
+    stealthNpcCheck_.reset();
     jumpBorderCheck_.reset();
     animBorderCheck_.reset();
     mapFxCheck_.reset();
@@ -197,6 +199,8 @@ bool GmWindow::Init(SDL_Renderer* r, RoleInfo* role, int screenW, int screenH)
                 c->OnToggle = [](bool on) { Log("[GM] 动画边框 = %s\n", on ? "ON" : "OFF"); };
             if (MultiSelectButton* c = makeCheck(jumpBorderCheck_, "GDXY2_JUMPBORDER"))
                 c->OnToggle = [](bool on) { Log("[GM] 传送点边框 = %s\n", on ? "ON" : "OFF"); };
+            if (MultiSelectButton* c = makeCheck(stealthNpcCheck_, "GDXY2_SHOWSTEALTH"))
+                c->OnToggle = [](bool on) { Log("[GM] 神秘仙人强制显示 = %s\n", on ? "ON" : "OFF"); };
         }
     }
 
@@ -212,6 +216,7 @@ bool GmWindow::ShowMaskBorder() const { return maskBorderCheck_ && maskBorderChe
 bool GmWindow::MapFxDebug() const     { return mapFxCheck_ && mapFxCheck_->Selected(); }
 bool GmWindow::ShowAnimBorder() const { return animBorderCheck_ && animBorderCheck_->Selected(); }
 bool GmWindow::ShowJumpBorder() const { return jumpBorderCheck_ && jumpBorderCheck_->Selected(); }
+bool GmWindow::ShowStealthNpc() const { return stealthNpcCheck_ && stealthNpcCheck_->Selected(); }
 
 void GmWindow::Layout()
 {
@@ -241,12 +246,30 @@ void GmWindow::Layout()
     if (mapGotoBtn_)     mapGotoBtn_->SetBounds(windowX + 322, windowY + 408, 90, 26);
     LayoutMapCombo();
 
-    // 调试显示复选框：面板最底部一行（标签在 Render 里自绘在框右侧）
-    if (obstacleCheck_)   obstacleCheck_->SetBounds(windowX + 18,  windowY + 446, 30, 28);
-    if (maskBorderCheck_) maskBorderCheck_->SetBounds(windowX + 112, windowY + 446, 30, 28);
-    if (mapFxCheck_)      mapFxCheck_->SetBounds(windowX + 206, windowY + 446, 30, 28);
-    if (animBorderCheck_) animBorderCheck_->SetBounds(windowX + 364, windowY + 446, 30, 28);
-    if (jumpBorderCheck_) jumpBorderCheck_->SetBounds(windowX + 18,  windowY + 484, 30, 28);
+    // 调试显示复选框：全部排在同一行（6 项按文字实测宽度依次紧排，面板宽度放得下）
+    {
+        struct CheckItem { MultiSelectButton* btn; const char* label; };
+        const CheckItem items[] = {
+            { obstacleCheck_.get(),   "障碍" },
+            { maskBorderCheck_.get(), "遮罩" },
+            { mapFxCheck_.get(),      "地图特效调试" },
+            { animBorderCheck_.get(), "动画边框" },
+            { jumpBorderCheck_.get(), "传送点边框" },
+            { stealthNpcCheck_.get(), "神秘仙人" },
+        };
+        int x = windowX + 16;
+        for (const auto& it : items)
+        {
+            if (!it.btn) continue;
+            it.btn->SetBounds(x, windowY + 446, 30, 28);
+            int tw = 0;
+            if (TextRender::Get().Ready())
+                tw = TextRender::Get().Width(it.label, 13, false);
+            else
+                tw = (int)std::strlen(it.label) * 4;
+            x += 22 + tw + 5;   // 标签从 rc.x+22 开始画，接下一个复选框前留 5px 间隙
+        }
+    }
 }
 
 // 单行布局：新下拉(95) 旧下拉(95) 输入框(90) 跳转(90)，都在 y+408 这一行
@@ -823,7 +846,7 @@ void GmWindow::Render()
     if (divineBtn_)      divineBtn_->Render();
     if (mapGotoBtn_)     mapGotoBtn_->Render();
 
-    // 调试显示：4 个复选框 + 右侧自绘标签（对齐系统设置窗的多选框文案样式）
+    // 调试显示：6 个复选框 + 右侧自绘标签（单行排布，见 Layout）
     {
         struct DebugCheckItem { MultiSelectButton* btn; const char* label; };
         const DebugCheckItem items[] = {
@@ -832,9 +855,10 @@ void GmWindow::Render()
             { mapFxCheck_.get(),      "地图特效调试" },
             { animBorderCheck_.get(), "动画边框" },
             { jumpBorderCheck_.get(), "传送点边框" },
+            { stealthNpcCheck_.get(), "神秘仙人" },
         };
         TextStyle lab;
-        lab.size = 14;
+        lab.size = 13;
         lab.bold = false;
         lab.color = SDL_Color{ 240, 230, 190, 255 };
         lab.shadow = true;
@@ -843,7 +867,7 @@ void GmWindow::Render()
             if (!it.btn) continue;
             it.btn->Render();
             const SDL_Rect& rc = it.btn->GetRect();
-            TextRender::Get().Draw(it.label, rc.x + 24, rc.y + 5, lab);
+            TextRender::Get().Draw(it.label, rc.x + 22, rc.y + 6, lab);
         }
     }
 
@@ -1018,6 +1042,7 @@ bool GmWindow::HandleEvent(const SDL_Event& e)
     if (mapFxCheck_)      consumed |= mapFxCheck_->HandleEventAt(e, mx, my);
     if (animBorderCheck_) consumed |= animBorderCheck_->HandleEventAt(e, mx, my);
     if (jumpBorderCheck_) consumed |= jumpBorderCheck_->HandleEventAt(e, mx, my);
+    if (stealthNpcCheck_) consumed |= stealthNpcCheck_->HandleEventAt(e, mx, my);
 
     // ★ 面板内的点击一律吃掉：不能让事件落到地图层（会触发「取消跟随 + 寻路」）
     //   基类 UIWindow::HandleEvent 只在标题栏拖动/右键关窗时返回 true，

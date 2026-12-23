@@ -149,6 +149,9 @@ private:
     Was knobWas_;
     Was quitWas_;                         // 退出游戏按钮素材：gires4/经典红木/元件按钮/按钮.tcp（85x24，3帧）
     std::unique_ptr<WasButton> quitBtn_;  // 「退出游戏」按钮（与人物属性窗「技能查看」同一素材）
+    // 移动端「边距调节」按钮：与「退出游戏」共用 quitWas_ 同一份素材、同一套 WasButton 渲染/交互路径，
+    //   所以素材贴图、三帧（常态/悬停/按下）、绘制尺寸（素材 85x24 原尺寸）与退出按钮一定一致。
+    std::unique_ptr<WasButton> mobileBtn_;
 
     std::unique_ptr<MultiSelectButton> closeBtn_;
     std::vector<std::unique_ptr<MultiSelectButton>> checks_;   // 顺序同 lua 表
@@ -190,10 +193,10 @@ private:
     SDL_Rect  quitRect_{ 0, 0, 0, 0 };
     std::function<void()> onQuit_;
 
-    // 移动端「边距调节」按钮：左列 y=312 那排「接受组队」复选框左边的空白区
+    // 移动端「边距调节」按钮：左列 y=312 那排「接受组队」复选框左边的空白区。
+    //   w/h 在 LayoutMobile 里直接取 quitRect_ 的宽高（86x24），y 也取退出按钮的 y，
+    //   保证两个按钮同高同一行；绘制由 mobileBtn_ 按素材原尺寸完成。
     SDL_Rect  mobileRect_{ 0, 0, 0, 0 };
-    bool      mobileHover_ = false;
-    bool      mobileArmed_ = false;
     std::function<void()> onMobileLayout_;
 
     int screenW_ = 0, screenH_ = 0;

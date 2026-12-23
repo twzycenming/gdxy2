@@ -58,6 +58,8 @@ static int  g_gameH = GAME_HEIGHT;   // 嵌入的游戏画面真实高
 #define TIMER_TAB_DRAG      2
 static void FitShellToGameSize(HWND hGameWnd);      // 前向声明：WndProc / SwitchToTab 先用后定义
 static void LayoutGameWindowInShell(HWND hGameWnd);
+static void FocusActiveGameWindow(void);
+static void FocusGameWindow(HWND hGameWnd);
 static void SyncActiveGameSize(void);
 //  多标签强制统一：基准分辨率 = 第 1 个标签的游戏窗口客户区尺寸
 static BOOL GetBaseGameSize(int* w, int* h);
@@ -1805,6 +1807,17 @@ LRESULT CALLBACK TabButtonProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
             }
             break;
         }
+        case WM_LBUTTONUP:
+            //  按钮默认过程在点击后会抢走键盘焦点；抬手后把焦点交回当前游戏标签
+            {
+                LRESULT r = DefSubclassProc(hWnd, message, wParam, lParam);
+                FocusActiveGameWindow();
+                return r;
+            }
+        case WM_SETFOCUS:
+            //  标签按钮一旦拿到焦点，SDLK 快捷键就全收不到了：立刻转回当前游戏窗口
+            FocusActiveGameWindow();
+            return 0;
         case WM_NCDESTROY:
             RemoveWindowSubclass(hWnd, TabButtonProc, uIdSubclass);
             break;
@@ -1828,8 +1841,12 @@ LRESULT CALLBACK AddButtonProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
                 UpdateWindow(hWnd);
                 OnAddNewGame(g_hMainWnd);
             }
+            FocusActiveGameWindow();
             break;
         }
+        case WM_SETFOCUS:
+            FocusActiveGameWindow();
+            return 0;
         case WM_MOUSEMOVE: {
             if (!g_addBtnHover) {
                 g_addBtnHover = TRUE;
@@ -1907,8 +1924,12 @@ LRESULT CALLBACK MenuButtonProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM l
                 UpdateWindow(hWnd);
                 OnMenuButtonClick(g_hMainWnd);
             }
+            FocusActiveGameWindow();
             break;
         }
+        case WM_SETFOCUS:
+            FocusActiveGameWindow();
+            return 0;
         case WM_MOUSEMOVE: {
             if (!g_menuBtnHover) {
                 g_menuBtnHover = TRUE;
@@ -1974,23 +1995,38 @@ LRESULT CALLBACK MenuButtonProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM l
 //  游戏窗口是以 WS_CHILD 嵌进外壳的（多开时还在别的进程/线程），外壳自己一旦拿到焦点，
 //  游戏窗口就收不到 WM_SETFOCUS，SDL 会认为窗口没有焦点，之后所有按键（空格调试、快捷键、
 //  聊天输入）全部失效。所以外壳每次被激活都把键盘焦点转回游戏窗口。
-static void FocusActiveGameWindow(void) {
-    if (!g_isRunning || !g_hMainWnd || !IsWindow(g_hMainWnd)) return;
-    if (g_activeIndex < 0 || g_activeIndex >= g_gameCount) return;
-    HWND hGame = g_games[g_activeIndex].hGameWnd;
+static DWORD g_focusedInputTid = 0;   // 已和外壳输入队列挂接、持有焦点的跨进程游戏线程
+
+static void FocusGameWindow(HWND hGame) {
     if (!hGame || !IsWindow(hGame)) return;
-    if (GetParent(hGame) != g_hMainWnd) return;     // 没嵌进来的窗口（独立运行）不碰
+    if (g_hMainWnd && GetParent(hGame) != g_hMainWnd) return; // 没嵌进来的窗口（独立运行）不碰
     if (!IsWindowVisible(hGame)) return;
     DWORD gameThreadId = GetWindowThreadProcessId(hGame, NULL);
     DWORD myThreadId   = GetCurrentThreadId();
     if (gameThreadId == myThreadId) {
+        // 切回本进程标签：先解除和上一个子进程标签的挂接
+        if (g_focusedInputTid && g_focusedInputTid != myThreadId) {
+            AttachThreadInput(g_focusedInputTid, myThreadId, FALSE);
+            g_focusedInputTid = 0;
+        }
         SetFocus(hGame);
     } else {
-        //  跨线程（别的游戏进程）必须先挂输入队列，否则 SetFocus 静默失败
-        AttachThreadInput(gameThreadId, myThreadId, TRUE);
+        //  跨线程（别的游戏进程）必须先挂输入队列，否则 SetFocus 静默失败。
+        //  而且挂接不能马上拆：焦点窗口属于前台输入队列，立刻 detach 会把焦点又丢回外壳，
+        //  导致标签 2+ 的 SDL 收不到按键。
+        if (g_focusedInputTid != gameThreadId) {
+            if (g_focusedInputTid) AttachThreadInput(g_focusedInputTid, myThreadId, FALSE);
+            AttachThreadInput(gameThreadId, myThreadId, TRUE);
+            g_focusedInputTid = gameThreadId;
+        }
         SetFocus(hGame);
-        AttachThreadInput(gameThreadId, myThreadId, FALSE);
     }
+}
+
+static void FocusActiveGameWindow(void) {
+    if (!g_isRunning || !g_hMainWnd || !IsWindow(g_hMainWnd)) return;
+    if (g_activeIndex < 0 || g_activeIndex >= g_gameCount) return;
+    FocusGameWindow(g_games[g_activeIndex].hGameWnd);
 }
 
 LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -2295,13 +2331,18 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             CloseAllGames();
             break;
         
+        case WM_APP + 0x123:
+            //  切换标签后的兜底：等按钮点击消息处理完再把焦点交回当前游戏窗口
+            FocusActiveGameWindow();
+            return 0;
+
         case WM_SWITCH_TO_NEXT_TAB: {
             if (g_gameCount <= 1) {
                 if (g_activeIndex >= 0 && g_activeIndex < g_gameCount) {
                     HWND hWnd = g_games[g_activeIndex].hGameWnd;
                     if (hWnd && IsWindow(hWnd)) {
                         ShowWindow(hWnd, SW_SHOW);
-                        SetFocus(hWnd);
+                        FocusGameWindow(hWnd);
                     }
                 }
                 return 0;
@@ -2437,7 +2478,7 @@ void SwitchToTab(int index) {
         HWND hWnd = g_games[index].hGameWnd;
         if (hWnd && IsWindow(hWnd)) {
             ShowWindow(hWnd, SW_SHOW);
-            SetFocus(hWnd);
+            FocusGameWindow(hWnd);
         }
         return;
     }
@@ -2484,15 +2525,9 @@ void SwitchToTab(int index) {
 
     
     if (hGameWnd && IsWindow(hGameWnd)) {
-        SetFocus(hGameWnd);
-        
-        DWORD gameThreadId = GetWindowThreadProcessId(hGameWnd, NULL);
-        DWORD mainThreadId = GetCurrentThreadId();
-        if (gameThreadId != mainThreadId) {
-            AttachThreadInput(gameThreadId, mainThreadId, TRUE);
-            SetFocus(hGameWnd);
-            AttachThreadInput(gameThreadId, mainThreadId, FALSE);
-        }
+        FocusGameWindow(hGameWnd);
+        //  点击标签时按钮默认过程可能稍后把焦点抢回按钮，消息队列空闲后再兜底一次
+        PostMessage(g_hMainWnd, WM_APP + 0x123, 0, 0);
     }
     
     InvalidateRect(g_hMainWnd, NULL, TRUE);

@@ -9,7 +9,8 @@
 //    多宝商城 (140, 0)  -> 窗口层:打开多宝阁()
 //    助战     (21, 41)  -> 快速加入队伍
 //    伙伴     ( 1, 41)  -> 窗口层:打开伙伴()
-//  快捷键/信息键是静态图标（lua 没有 左键弹起）。
+//    缩略图   (116,  1)  -> 圆形地图框缩略图弹窗（点击弹出当前地图缩略图）
+//  左上「信息」键仍是静态图标（lua 没有 左键弹起）。
 // ============================================================================
 
 #include <SDL2/SDL.h>
@@ -44,6 +45,7 @@ public:
 
     // 按钮回调（由 main 绑定到具体窗口）
     std::function<void()> OnOpenMiniMap;
+    std::function<void()> OnOpenMapThumb;   // 缩略图（左上角小图标）→ 圆形缩略图框
     std::function<void()> OnOpenWorldMap;
     std::function<void()> OnOpenMall;
     std::function<void()> OnOpenAssist;
@@ -63,10 +65,10 @@ private:
     int offX_ = 0, offY_ = 0;   // 安全区偏移（绘制与命中判定都要加）
 
     Was bg_;
-    Was shortcutIcon_;
     Was infoIcon_;
 
     WasButton mapBtn_;
+    WasButton thumbBtn_;
     WasButton worldBtn_;
     WasButton mallBtn_;
     WasButton assistBtn_;

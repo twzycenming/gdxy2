@@ -40,12 +40,17 @@ struct NetAvatar {
     int      avatarId = 0;      // photo/facesmall/<id>.tga
     int      level    = 0;
     int      walking  = 0;      // 0=站 1=走
+    int      isTeamLeader = 0;  // 1=自己是队长（已创建队伍，头顶有队长标记）；多开跟随只允许点队长
+    unsigned nameColor = 0;     // 名字颜色 0xRRGGBBAA（和本机 HeroNameColor 同口径，含「名称颜色」覆盖）
+    long long followLeaderId = 0; // 我正在跟的队长 roleId（0=没跟）；多开队长据此统计跟随人数
+    int       followSlot = 0;      // 我的队伍节号 1..4（1=紧跟队长，依次往后排，贪吃蛇队形）
     int      direction = 0;     // 八方向朝向 0..7（lua 角色.方向 / GetDirection(dx,dy,8) 口径）
     int      inBattle = 0;
     unsigned battleId = 0;      // 本场战斗标识：同一场团队战斗的几个客户端共用一个（0=没打架）
     int      battleSlot = 0;    // 我方人物位 1..5（队长固定 1，跟随者排 2..5）
     int      petShape = 0;      // 我参战召唤兽的外形（0=本场没有召唤兽）
     char     name[32] = {0};    // UTF-8
+    char     title[64] = {0};   // 当前称谓（UTF-8，空=无称谓）
     char     petName[32] = {0}; // 召唤兽名字（战斗里显示在召唤兽脚下）
     // ---- 我方单位战斗数值（别人照抄，保证两边血条/伤害基数一致）----
     float bHp = 0, bMaxHp = 0, bMp = 0, bMaxMp = 0, bAtk = 0, bSpeed = 0;

@@ -1,8 +1,8 @@
 #include <windows.h>
 
 VS_VERSION_INFO VERSIONINFO
-  FILEVERSION     1,0,0,6
-  PRODUCTVERSION  1,0,0,6
+  FILEVERSION     1,0,0,7
+  PRODUCTVERSION  1,0,0,7
   FILEFLAGSMASK   0x3fL
   FILEFLAGS       0x0L
   FILEOS          VOS__WINDOWS32
@@ -14,9 +14,9 @@ BEGIN
     BEGIN
       VALUE "FileDescription",  "QQ371943625_开发\0"
       VALUE "CompanyName",      "踏雪\0"
-      VALUE "FileVersion",      "1.0.0.6\0"
+      VALUE "FileVersion",      "1.0.0.7\0"
       VALUE "ProductName",      "用于更新踏雪程序\0"
-      VALUE "ProductVersion",   "1.0.0.6\0"
+      VALUE "ProductVersion",   "1.0.0.7\0"
       VALUE "LegalCopyright",   "Copyright ? 2026\0"
     END
   END

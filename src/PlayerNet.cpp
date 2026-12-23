@@ -21,7 +21,7 @@ const char* kMapName   = "Local\\GDXY2_World_v1";
 const char* kClaimMutex= "Local\\GDXY2_WorldClaim_v1";
 const int   kSlots     = 24;
 const long  kMagic     = 0x57445847;   // 'GDXW'
-const long  kVersion   = 5;            // v5：加上八方向朝向（远端角色/跟随者照抄，之前只有位置）
+const long  kVersion   = 8;            // v8：加多开跟随关系（队长 roleId + 节号 1..4，最多 4 个队友）
 const DWORD kStaleMs   = 2500;         // 超过这个时间没心跳 = 进程崩了/退了
 
 #pragma pack(push, 4)
@@ -33,6 +33,8 @@ struct Slot {
     long          mapId;
     float         px, py;
     long          shape, avatarId, level, walking, inBattle;
+    long          isTeamLeader, nameColor;
+    long          followLeaderId, followSlot;
     long          direction;
     long          battleId, petShape;
     long          battleSlot;
@@ -41,6 +43,7 @@ struct Slot {
     long          enemyCount;
     NetEnemySnap  enemies[10];
     char          name[32];
+    char          title[64];
     char          petName[32];
     DWORD         lastTick;
 };
@@ -136,6 +139,10 @@ void PlayerWorld::Publish(const NetAvatar& me)
     s.avatarId = me.avatarId;
     s.level    = me.level;
     s.walking  = me.walking;
+    s.isTeamLeader = me.isTeamLeader;
+    s.nameColor = (long)me.nameColor;
+    s.followLeaderId = (long)me.followLeaderId;
+    s.followSlot = (long)me.followSlot;
     s.direction = (long)me.direction;   // 八方向朝向（远端角色/跟随者照抄）
     s.inBattle = me.inBattle;
     s.battleId = (long)me.battleId;
@@ -148,6 +155,7 @@ void PlayerWorld::Publish(const NetAvatar& me)
     s.enemyCount = (long)me.enemyCount;
     memcpy((void*)s.enemies, me.enemies, sizeof(s.enemies));
     memcpy((void*)s.name, me.name, sizeof(s.name));
+    memcpy((void*)s.title, me.title, sizeof(s.title));
     memcpy((void*)s.petName, me.petName, sizeof(s.petName));
     s.lastTick = GetTickCount();
     InterlockedIncrement(&s.seq);
@@ -184,6 +192,10 @@ int PlayerWorld::Peers(NetAvatar* out, int maxCount)
             a.avatarId = (int)s.avatarId;
             a.level    = (int)s.level;
             a.walking  = (int)s.walking;
+            a.isTeamLeader = (int)s.isTeamLeader;
+            a.nameColor = (unsigned)s.nameColor;
+            a.followLeaderId = (long long)s.followLeaderId;
+            a.followSlot = (int)s.followSlot;
             a.direction = (int)s.direction;
             a.inBattle = (int)s.inBattle;
             a.battleId = (unsigned)s.battleId;
@@ -197,6 +209,8 @@ int PlayerWorld::Peers(NetAvatar* out, int maxCount)
             memcpy(a.enemies, (const void*)s.enemies, sizeof(a.enemies));
             memcpy(a.name, (const char*)s.name, sizeof(a.name));
             a.name[sizeof(a.name) - 1] = 0;
+            memcpy(a.title, (const char*)s.title, sizeof(a.title));
+            a.title[sizeof(a.title) - 1] = 0;
             memcpy(a.petName, (const char*)s.petName, sizeof(a.petName));
             a.petName[sizeof(a.petName) - 1] = 0;
 

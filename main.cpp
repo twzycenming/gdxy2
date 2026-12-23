@@ -136,6 +136,7 @@ static void IosBootProgress(struct SDL_Renderer* renderer, int pct, const char* 
 #include "GangWindow.h"     // 帮派 6 窗口（lua 界面\窗口\帮派\*.lua）
 #include "InfoBar.h"        // 左上信息栏（lua 界面\界面\信息栏.lua）
 #include "MiniMapWindow.h"  // 小地图（lua 界面\窗口\界面\界面_小地图.lua）
+#include "MapThumbWindow.h" // 信息栏「缩略图」→ 圆形地图框缩略图（GGE 示例 其它_圆形地图框）
 #include "WorldMapWindow.h" // 世界地图（lua 界面\窗口\界面\界面_世界地图.lua）
 #include "PartnerWindow.h"  // 伙伴（lua 界面\窗口\界面\界面_伙伴.lua）
 #include "QuickTeamWindow.h"// 快速加入队伍（lua 界面\窗口\界面\界面_队伍_快速加入.lua）
@@ -347,35 +348,6 @@ static float ClampCamAxis(float want, int mapPixels, int screenPixels)
         return -(float)((screenPixels - mapPixels) / 2);   // 负相机 = 内容右/下移，视觉居中
     return std::max(0.0f, std::min(want, (float)(mapPixels - screenPixels)));
 }
-// ---- 镜头手感在线调参 ----
-//   [ 开关面板 / - 减 / = 加 / ] 复位 / \ 把当前值写进日志
-//   只有一个参数：死区半宽（0 = 角色钉死在锚点，走路时屏幕位置一点不动）
-static float g_camDeadZone = 0.0f;     // 死区半宽 px：角色在锚点 ±dz 内走，镜头完全不动
-static int   g_camTuneSel  = -1;       // -1=面板关闭，0=当前选中项
-static float g_camHeroSX   = 400.0f;   // 角色屏幕坐标（面板显示用）
-static float g_camHeroSY   = 300.0f;
-static float g_camHeroSpd  = 0.0f;
-
-static void CamTuneLog()
-{
-    Log("[CAMTUNE] DEADZONE=%.0f (选中=%d)\n", g_camDeadZone, g_camTuneSel);
-}
-
-static void CamTuneReset()
-{
-    g_camDeadZone = 0.0f;
-    CamTuneLog();
-}
-
-static void CamTuneStep(int dir)
-{
-    switch (g_camTuneSel) {
-    case 0: g_camDeadZone = std::max(0.0f, std::min(240.0f, g_camDeadZone + dir * 5.0f)); break;
-    default: return;
-    }
-    CamTuneLog();
-}
-
 // 主角出生点(格子坐标)
 struct HeroSpawnInfo
 {
@@ -1525,6 +1497,14 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
         // 同机多开：左键点中「别的客户端里的角色」后跟着他走（含跟着他换图）
         //   0 = 没在跟随；否则是要跟随的 roleId。负值不用，角色 id 从 1 起。
         long long followRemoteRoleId = 0;
+        // 多开跟随节号 1..4（和伙伴系统一样按节排开，最多 4 个队友；通过共享内存占用/释放）
+        int remoteFollowSlotIndex = 0;
+        // 远端队友跟随也走「共享折线 + 弧长节距」：和点假人/伙伴系统同一套 TeamFollow
+        TeamFollow::Trail remoteLeadTrail;
+        TeamFollow::Follower remoteFollowSlot;
+        float remoteLeadPrevX = 0.0f, remoteLeadPrevY = 0.0f;
+        bool remoteLeadPrevInit = false;
+        Uint32 remoteFollowJoinAt = 0;
         // ---- lua 鼠标层 的「选目标」态（是否给予 / 是否交易）----
         //   非 None 时：整套 UI 隐藏（等价 lua _def(..., hide) 的 界面层/窗口层:置可见(false)），
         //   指针换成 gires/cursor 的给予(12/13) / 交易(8/9) 形状，左键点角色/NPC 才生效，右键取消。
@@ -1607,6 +1587,7 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
             }
         };
         const float NPC_SPEED     = 60.0f;   // NPC 自身游荡速度：保持原样（玩家寻路快走不受影响）
+        const float NPC_RUN_SPEED = 200.0f;  // 神秘仙人寻路：同鼠标右键点地图的主角快跑速度（HERO_RUN_SPEED）
         // 模拟玩家（假人队长）的跑速。跟随者一旦并队就按"同速"推进（落后量才稳定，不忽前忽后），
         //   只有落后太多时才用 200 的跑速追一段 —— 对应原作"每人各自 speed，队形会拉长/收拢"。
         const float SIM_PLAYER_SPEED = 150.0f;
@@ -1662,6 +1643,7 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
             npc.walking = false;
             return false;
         };
+        bool stealthForceShow = false;   // GM 面板「神秘仙人」复选框（main 渲染循环每帧同步）
         auto UpdateNpc = [&](NpcInfo& npc, float dt) {
             // ===================== Static：永远不动 =====================
             if (npc.type == NpcType::Static) {
@@ -1829,37 +1811,77 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
             }
             // ===================== Stealth：定时隐身 =====================
             if (npc.type == NpcType::Stealth) {
-                // ---- 检查是否到了整点或半点 ----
-                auto nowTime  = std::chrono::system_clock::now();
-                auto timeT    = std::chrono::system_clock::to_time_t(nowTime);
-                auto* tm      = localtime(&timeT);
-                int curMinute = tm->tm_min;
-                int curSecond = tm->tm_sec;
-                // 在 :00 或 :30 的前 2 秒窗口内触发（防止错过帧）
-                bool isTriggerMinute = (curMinute == 0 || curMinute == 30);
-                bool inWindow = isTriggerMinute && curSecond < 2;
-                if (npc.stealthPhase == StealthPhase::Hidden) {
-                    if (inWindow && npc.lastTriggerMinute != curMinute) {
-                        // ---- 现身 ----
-                        npc.lastTriggerMinute = curMinute;
+                // GM 面板「神秘仙人」复选框：勾上=强制显形并像整点显形一样自动寻路走到目标坐标
+                //   （到达后停在目标点保持可见）；取消=恢复平时隐身、等下一个整点/半点
+                const bool forceShow = stealthForceShow;
+                if (npc.stealthForceShown != forceShow) {
+                    npc.stealthForceShown = forceShow;
+                    npc.walking = false;
+                    if (forceShow) {
+                        // 配置坐标是「角色显示坐标」换算后的世界格坐标（顶部起算）；
+                        //   spawnX/spawnY 是对应像素值（格×20），除回 20 得到格坐标
                         npc.worldX = npc.spawnX / 20.0f;
                         npc.worldY = npc.spawnY / 20.0f;
                         npc.visible = true;
-                        Log("[STEALTH] %s 显形 格(%.0f,%.0f) → 目标 格(%.0f,%.0f)\n",
-                            npc.name.c_str(), npc.worldX, npc.worldY,
-                            npc.destX / 20.0f, npc.destY / 20.0f);
-                        // 开始寻路到目标
-                        bool ok = StartNpcMove(npc, npc.destX, npc.destY);
+                        npc.path.clear(); npc.pathIdx = 0;
+                        npc.targetX = npc.spawnX; npc.targetY = npc.spawnY;
+                        const bool ok = StartNpcMove(npc, npc.destX, npc.destY);
                         if (ok) {
                             npc.stealthPhase = StealthPhase::Walking;
-                            // 随机走 2~5 秒后第一次停下
                             npc.stealthTimer = 2.0f + (rand() % 30) / 10.0f;
+                            npc.sprite->Play(HeroAnim::Action::Run);   // 和主角/模拟玩家走路同一套跑动动作
                         } else {
-                            // 寻路失败，直接隐藏，等下次触发
-                            npc.visible = false;
+                            npc.stealthPhase = StealthPhase::Paused;
+                            npc.stealthTimer = 1e9f;
+                            npc.sprite->Play(HeroAnim::Action::Stand);
                         }
+                        Log("[STEALTH] %s GM 强制显示 格(%.0f,%.0f) 世界像素(%.0f,%.0f) → 寻路目标 格(%.0f,%.0f) %s\n",
+                            npc.name.c_str(), npc.worldX, npc.worldY, npc.spawnX, npc.spawnY,
+                            npc.destX / 20.0f, npc.destY / 20.0f, ok ? "OK" : "失败");
+                    } else {
+                        npc.visible = false;
+                        npc.walking = false;
+                        npc.path.clear(); npc.pathIdx = 0;
+                        npc.stealthPhase = StealthPhase::Hidden;
+                        npc.sprite->Play(HeroAnim::Action::Stand);
+                        Log("[STEALTH] %s GM 取消强制显示，恢复定时隐身\n", npc.name.c_str());
                     }
-                    return;
+                }
+                // 只有正常定时模式才去判定整点/半点；GM 强制显形期间跳过 Hidden 判定，直接走下面的行走状态机
+                if (!forceShow)
+                {
+                    // ---- 检查是否到了整点或半点 ----
+                    auto nowTime  = std::chrono::system_clock::now();
+                    auto timeT    = std::chrono::system_clock::to_time_t(nowTime);
+                    auto* tm      = localtime(&timeT);
+                    int curMinute = tm->tm_min;
+                    int curSecond = tm->tm_sec;
+                    // 在 :00 或 :30 的前 2 秒窗口内触发（防止错过帧）
+                    bool isTriggerMinute = (curMinute == 0 || curMinute == 30);
+                    bool inWindow = isTriggerMinute && curSecond < 2;
+                    if (npc.stealthPhase == StealthPhase::Hidden) {
+                        if (inWindow && npc.lastTriggerMinute != curMinute) {
+                            // ---- 现身 ----
+                            npc.lastTriggerMinute = curMinute;
+                            npc.worldX = npc.spawnX / 20.0f;
+                            npc.worldY = npc.spawnY / 20.0f;
+                            npc.visible = true;
+                            Log("[STEALTH] %s 显形 格(%.0f,%.0f) → 目标 格(%.0f,%.0f)\n",
+                                npc.name.c_str(), npc.worldX, npc.worldY,
+                                npc.destX / 20.0f, npc.destY / 20.0f);
+                            // 开始寻路到目标
+                            bool ok = StartNpcMove(npc, npc.destX, npc.destY);
+                            if (ok) {
+                                npc.stealthPhase = StealthPhase::Walking;
+                                // 随机走 2~5 秒后第一次停下
+                                npc.stealthTimer = 2.0f + (rand() % 30) / 10.0f;
+                            } else {
+                                // 寻路失败，直接隐藏，等下次触发
+                                npc.visible = false;
+                            }
+                        }
+                        return;
+                    }
                 }
                 // ---- Walking 阶段：沿路径移动，计时到了就暂停 ----
                 if (npc.stealthPhase == StealthPhase::Walking) {
@@ -1873,11 +1895,11 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
                         float cpx = npc.worldX * 20.0f, cpy = npc.worldY * 20.0f;
                         float dx = curTX - cpx, dy = curTY - cpy;
                         float dist = sqrtf(dx * dx + dy * dy);
-                        float step = NPC_SPEED * dt;
+                        float step = NPC_RUN_SPEED * dt;
                         if (dist > 0.001f) {
                             int dir = GetDirection(dx, dy, npc.sprite->GetDirectionCount());
                             npc.sprite->SetDirection(dir);
-                            npc.sprite->Play(HeroAnim::Action::Walk);
+                            npc.sprite->Play(HeroAnim::Action::Run);   // 同鼠标右键主角走路（Run），不用左键慢走 Walk
                         }
                         if (dist <= step) {
                             cpx = curTX; cpy = curTY;
@@ -1892,9 +1914,15 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
                                 npc.worldX = npc.targetX / 20.0f;
                                 npc.worldY = npc.targetY / 20.0f;
                                 npc.walking = false;
+                                npc.sprite->Play(HeroAnim::Action::Stand);
+                                if (forceShow) {
+                                    Log("[STEALTH] %s GM 强制显示 已到达目标 格(%.0f,%.0f) → 隐身\n",
+                                        npc.name.c_str(), npc.worldX, npc.worldY);
+                                }
+                                // 到达终点：无论是否 GM 强制显示，都回到隐身（下次勾选/整点再触发）
                                 npc.visible = false;
                                 npc.stealthPhase = StealthPhase::Hidden;
-                                npc.sprite->Play(HeroAnim::Action::Stand);
+                                npc.path.clear(); npc.pathIdx = 0;
                                 return;
                             }
                         } else {
@@ -1909,8 +1937,8 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
                         npc.stealthPhase = StealthPhase::Paused;
                         npc.walking = false;  // 暂停移动
                         npc.sprite->Play(HeroAnim::Action::Stand);
-                        // 随机停 1~4 秒
-                        npc.stealthTimer = 1.0f + (rand() % 30) / 10.0f;
+                        // 每走一段后随机停 5~10 秒
+                        npc.stealthTimer = 5.0f + (rand() % 51) / 10.0f;
                     }
                     return;
                 }
@@ -1924,9 +1952,12 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
                         float dx = npc.targetX - cpx, dy = npc.targetY - cpy;
                         float dist = sqrtf(dx * dx + dy * dy);
                         if (dist < 10.0f) {
-                            // 到达 → 隐身
+                            // 到达 → 隐身并清掉路径
                             npc.visible = false;
+                            npc.walking = false;
                             npc.stealthPhase = StealthPhase::Hidden;
+                            npc.path.clear(); npc.pathIdx = 0;
+                            npc.sprite->Play(HeroAnim::Action::Stand);
                         } else {
                             // 继续走
                             npc.stealthPhase = StealthPhase::Walking;
@@ -2114,6 +2145,7 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
         NpcBuyWindow  npcBuyWindow;     // NPC 购买（lua 界面\窗口\npc\购买.lua）
         GangWindow    gangWindow;       // 帮派（lua 界面\窗口\帮派\*.lua）
         MiniMapWindow miniMapWindow;    // 小地图（信息栏「当前地图」）
+        MapThumbWindow mapThumbWindow;  // 圆形地图框缩略图（信息栏「缩略图」）
         WorldMapWindow worldMapWindow;  // 世界地图（信息栏「世界地图」）
         PartnerWindow partnerWindow;    // 伙伴（信息栏「伙伴」）
         QuickTeamWindow quickTeamWindow;// 快速加入队伍（信息栏「助战」）
@@ -2168,6 +2200,7 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
         uiManager.AddWindow(&npcBuyWindow);
         uiManager.AddWindow(&gangWindow);
         uiManager.AddWindow(&miniMapWindow);
+        uiManager.AddWindow(&mapThumbWindow);
         uiManager.AddWindow(&worldMapWindow);
         uiManager.AddWindow(&partnerWindow);
         uiManager.AddWindow(&quickTeamWindow);
@@ -5659,8 +5692,6 @@ std::function<void()> openDivineFn;
                 Log("[MAPCLICK_ANIM] 播放 gires/scene/walkpoint.tca @世界(%.1f,%.1f) 总帧=%d\n",
                     px, py, clickAnim->GetTotalFrames());
         };
-        bool csqFreeze = false;
-        int  csqFreezeFrame = 0;
         int  csqLastFrame = -1;
         Uint32 csqLastTickAt = 0;
 
@@ -5912,6 +5943,8 @@ std::function<void()> openDivineFn;
         // 左上信息栏按钮打开的四个窗口（素材/布局按 lua）
         miniMapWindow.Init(renderer);
         miniMapWindow.SetScreenSize(SCREEN_W, SCREEN_H);
+        mapThumbWindow.Init(renderer);
+        mapThumbWindow.SetScreenSize(SCREEN_W, SCREEN_H);
         worldMapWindow.Init(renderer);
         worldMapWindow.SetScreenSize(SCREEN_W, SCREEN_H);
         partnerWindow.Init(renderer);
@@ -9863,6 +9896,12 @@ std::function<void()> openDivineFn;
             if (miniMapWindow.IsOpen()) uiManager.BringToFront(&miniMapWindow);
         };
 
+        auto ToggleMapThumb = [&]() {
+            const int id = MapIdFromPath(currentMapFile);
+            mapThumbWindow.Toggle(id, MapNameTable::NameOf(id), SCREEN_W, SCREEN_H);
+            if (mapThumbWindow.IsOpen()) uiManager.BringToFront(&mapThumbWindow);
+        };
+
         auto ToggleWorldMap = [&]() {
             const int id = MapIdFromPath(currentMapFile);
             worldMapWindow.Toggle(SCREEN_W, SCREEN_H, id, MapNameTable::NameOf(id));
@@ -9879,9 +9918,60 @@ std::function<void()> openDivineFn;
             if (quickTeamWindow.IsOpen()) uiManager.BringToFront(&quickTeamWindow);
         };
 
-        // 小地图点地图区域 → 同图/跨图寻路
+        // 小地图点地图区域 → 同图：在小地图窗口里生成路径（参照 lua 界面_小地图.lua 地图区域:左键弹起）；
+        //   跨图（世界地图点城市预览的别的图）沿用原来的自动传送
         miniMapWindow.OnNavigate = [&](int mapId, int gx, int gy) {
-            miniMapWindow.Close();
+            const int curMap = MapIdFromPath(currentMapFile);
+            if (curMap == mapId && map) {
+                const int rows = std::max(1, map->height / 20);
+                float px = (float)(gx * 20);
+                float py = (float)((rows - gy) * 20);
+                px = std::max(0.0f, std::min(px, (float)map->width  - 1.0f));
+                py = std::max(0.0f, std::min(py, (float)map->height - 1.0f));
+
+                // 不再自己另算一份原始 A* 格子路径（那是贴墙的）：
+                //   直接走项目自己的 StartHeroMove → heroPath（A* + SmoothPath 拉直），
+                //   小地图沿这条真实行走折线按弧长每 10 格(200px)采一个红点
+                StartHeroMove(px, py);
+                std::vector<std::pair<float,float>> dots;
+                if (isWalking) {
+                    // 实际行走折线：主角当前位置 → heroPath[heroPathIdx..]（空则直线到 targetWorld）
+                    std::vector<std::pair<float,float>> walkPts;
+                    for (size_t i = heroPathIdx; i < heroPath.size(); ++i)
+                        walkPts.push_back(heroPath[i]);
+                    if (walkPts.empty())
+                        walkPts.push_back(std::make_pair(targetWorldX, targetWorldY));
+
+                    const float interval = 200.0f;   // 10 格
+                    float acc = 0.0f;
+                    float prevX = heroWorldX, prevY = heroWorldY;
+                    for (const auto& w : walkPts) {
+                        const float dx = w.first - prevX, dy = w.second - prevY;
+                        const float seg = sqrtf(dx * dx + dy * dy);
+                        if (seg > 0.001f) {
+                            float pos = 0.0f;
+                            while (acc + (seg - pos) >= interval) {
+                                pos += interval - acc;
+                                const float k = pos / seg;
+                                dots.push_back(std::make_pair(prevX + dx * k, prevY + dy * k));
+                                acc = 0.0f;
+                            }
+                            acc += seg - pos;
+                        }
+                        prevX = w.first; prevY = w.second;
+                    }
+                    miniMapWindow.SetPath(true, dots, targetWorldX, targetWorldY);
+                    miniMapWindow.SetMoving(true);
+                    Log("[MINIMAP] 生成路径 图%d 目标格(%d,%d) 目标=(%.0f,%.0f) 拐点=%d 红点=%d\n",
+                        mapId, gx, gy, targetWorldX, targetWorldY,
+                        (int)walkPts.size(), (int)dots.size());
+                } else {
+                    miniMapWindow.SetPath(false, dots, 0.0f, 0.0f);
+                    Log("[MINIMAP] 点击地图 图%d 格(%d,%d) 无路径\n", mapId, gx, gy);
+                }
+                return;
+            }
+            //   其它图：直接自动传送；左键点在窗口里一律不关窗（lua：只有右键才关小地图窗口）
             StartTravelTo(mapId, gx, gy);
         };
 
@@ -9895,6 +9985,7 @@ std::function<void()> openDivineFn;
 
         // 信息栏按钮绑定
         gameUI.infoBar.OnOpenMiniMap = ToggleMiniMap;
+        gameUI.infoBar.OnOpenMapThumb = ToggleMapThumb;
         gameUI.infoBar.OnOpenWorldMap = ToggleWorldMap;
         // 商城按钮同样走授权门禁：在线授权或离线授权有效才可打开多宝阁
         //   移动端单机版不做授权门禁
@@ -9918,6 +10009,7 @@ std::function<void()> openDivineFn;
 
         // 实机截图自检：GDXY2_OPENMINIMAP / OPENWORLDMAP / OPENPARTNER / OPENQUICKTEAM
         if (getenv("GDXY2_OPENMINIMAP")) ToggleMiniMap();
+        if (getenv("GDXY2_OPENMAPTHUMB")) ToggleMapThumb();
         if (getenv("GDXY2_DUMPMAPS"))
         {
             for (int id = 1001; id <= 1300; ++id)
@@ -10462,12 +10554,12 @@ std::function<void()> openDivineFn;
         //   再画名字本身。主角名用的是同一套参数（17px / (25,25,25) / +1,+1 / 脚底+10）；
         //   伙伴跟随体、队伍假人（含 1208 自走队）、同机多开远端真人在这里统一照抄。
         //   lua 是「名字精灵 + 阴影精灵」两张图叠着贴，不是 1px 黑描边，所以 shadow=false。
-        auto DrawPlayerName = [](const std::string& nm, int cx, int feetY, SDL_Color col) {
+        auto DrawPlayerName = [](const std::string& nm, int cx, int feetY, SDL_Color col, int nameYOffset = 0) {
             if (!TextRender::Get().Ready() || nm.empty()) return;
             int nw = 0, nh = 0;
             TextRender::Get().Measure(nm, 17, false, &nw, &nh, false);
             const int nx = cx - nw / 2;
-            const int ny = feetY + 10;            // 锚点 = 脚底 +10（和主角名字同一套）
+            const int ny = feetY + 10 + nameYOffset;   // 锚点 = 脚底 +10（有称谓时名字再下移 20）
             TextStyle ts;
             ts.size    = 17;
             ts.bold    = false;
@@ -10558,10 +10650,12 @@ std::function<void()> openDivineFn;
                                                                       : std::string("玩家");
             const int myMapId = MapIdFromPath(currentMapFile);
 
-            // ---- 上报自己（20Hz；位置变化靠 20Hz + 本地插值补平）----
+            // ---- 上报自己（同机共享内存，逐帧同步，上传/拉取 8ms 门限≈每帧一次）----
+            //   多开跟随时远端的输入延迟直接决定队友落后距离：原来 20Hz 上传 + 20Hz 拉取
+            //   最坏会滞后 50~100ms（10~20px），且单帧之间走走停停；同机内存读取代价极低，逐帧同步。
             if (nowMs >= nextPubMs)
             {
-                nextPubMs = nowMs + 50;
+                nextPubMs = nowMs + 8;
                 NetAvatar me;
                 me.roleId   = roleId;
                 me.mapId    = myMapId;
@@ -10571,6 +10665,11 @@ std::function<void()> openDivineFn;
                 me.avatarId = hasUiRole ? (int)uiRole.DBNum("头像") : 0;
                 me.level    = hasUiRole ? (int)RoleLevelOf(uiRole) : 0;
                 me.walking  = isWalking ? 1 : 0;
+                me.isTeamLeader = heroIsTeamLeader ? 1 : 0;   // 多开跟随只允许点处于队长状态的角色
+                {
+                    const SDL_Color nc = HeroNameColor();   // 名字颜色：和本机主角显示同一个口径（含「名称颜色」覆盖）
+                    me.nameColor = ((unsigned)nc.r << 24) | ((unsigned)nc.g << 16) | ((unsigned)nc.b << 8) | nc.a;
+                }
                 me.direction = heroDir8;      // 八方向朝向：远端角色/跟随者直接照抄（lua 角色.方向）
                 me.inBattle = inBattle ? 1 : 0;
                 me.battleId = inBattle ? myBattleId : 0;
@@ -10589,12 +10688,20 @@ std::function<void()> openDivineFn;
                     }
                 }
                 snprintf(me.name, sizeof(me.name), "%s", myName.c_str());
+                me.followLeaderId = followRemoteRoleId;                              // 多开跟随关系共享给队长/其他队友
+                me.followSlot = followRemoteRoleId > 0 ? remoteFollowSlotIndex : 0;
+                {
+                    std::string myTitle;
+                    if (hasUiRole && uiRole.HasData()) myTitle = CurrentTitle(uiRole);
+                    if (myTitle == "无") myTitle.clear();
+                    snprintf(me.title, sizeof(me.title), "%s", myTitle.c_str());   // 当前称谓（远端头顶共享）
+                }
                 PlayerWorld::Publish(me);
             }
 
-            // ---- 拉别人（10Hz）----
+            // ---- 拉别人（逐帧，8ms 门限≈每帧一次：远端角色几乎无延迟，跟随距离才能和本地伙伴一致）----
             if (nowMs < nextPollMs) return;
-            nextPollMs = nowMs + 100;
+            nextPollMs = nowMs + 8;
 
             NetAvatar peers[16];
             const int peerCount = PlayerWorld::Peers(peers, 16);
@@ -10620,6 +10727,19 @@ std::function<void()> openDivineFn;
                     it = npcList.erase(it); changed = true; continue;
                 }
                 it->remoteMapId = found->mapId;
+                if (it->remoteIsTeamLeader != found->isTeamLeader)
+                    Log("[NET] 远端 roleId=%lld 队长状态 %d → %d\n",
+                        (long long)it->remoteRoleId, it->remoteIsTeamLeader, found->isTeamLeader);
+                it->remoteIsTeamLeader = found->isTeamLeader;
+                // 跟随中的队长不再处于队长状态（离开/解散队伍）：停止跟随并提示
+                if (it->remoteRoleId == followRemoteRoleId && it->remoteIsTeamLeader == 0)
+                {
+                    Log("[FOLLOW] 队长 %lld 已不是队长状态，停止跟随\n", (long long)followRemoteRoleId);
+                    followRemoteRoleId = 0;
+                    remoteLeadTrail.Clear(); remoteFollowSlot.Reset(); remoteLeadPrevInit = false;
+                    isWalking = false; heroPath.clear(); heroPathIdx = 0;
+                    ChatBox::Get().AddInfo("#Y对方已不是队长，跟随结束。");
+                }
                 it->remoteBattleId = found->battleId;
                 it->remotePetShape = found->petShape;
                 it->remotePetName = found->petName;
@@ -10652,7 +10772,14 @@ std::function<void()> openDivineFn;
                     npc.remoteMapId  = pa.mapId;
                     npc.worldX = npc.remoteTargetX = npc.homeX = npc.spawnX = pa.px / 20.0f;
                     npc.worldY = npc.remoteTargetY = npc.homeY = npc.spawnY = pa.py / 20.0f;
+                    npc.remoteLastTx = pa.px / 20.0f;
+                    npc.remoteLastTy = pa.py / 20.0f;
+                    npc.remoteLastMs = nowMs;
                     npc.remoteWalking = pa.walking;
+                    npc.remoteIsTeamLeader = pa.isTeamLeader;
+                    npc.remoteTitle = pa.title;
+                    npc.nameColor = { (Uint8)((pa.nameColor >> 24) & 0xFF), (Uint8)((pa.nameColor >> 16) & 0xFF),
+                                      (Uint8)((pa.nameColor >> 8) & 0xFF),  (Uint8)(pa.nameColor & 0xFF) };
                     npc.remoteDir8   = pa.direction;
                     npc.remoteBattleId = pa.battleId;
                     npc.remotePetShape = pa.petShape;
@@ -10671,14 +10798,49 @@ std::function<void()> openDivineFn;
                     }
                     npcList.push_back(std::move(npc));
                     changed = true;
-                    Log("[NET] 同图队友出现 roleId=%lld 名称=%s 位置(%.0f,%.0f) 外形=%d\n",
-                        pa.roleId, pa.name, pa.px, pa.py, pa.shape);
+                    Log("[NET] 同图队友出现 roleId=%lld 名称=%s 位置(%.0f,%.0f) 外形=%d 队长=%d 名字色=%08X 称谓=%s\n",
+                        pa.roleId, pa.name, pa.px, pa.py, pa.shape, pa.isTeamLeader, pa.nameColor, pa.title);
                 }
                 else
                 {
-                    found->remoteTargetX = pa.px / 20.0f;
-                    found->remoteTargetY = pa.py / 20.0f;
+                    const float newTx = pa.px / 20.0f, newTy = pa.py / 20.0f;
+                    // 用相邻两次上报的位移估速度（格/秒），低通滤掉抖动；换图/瞬移不参与
+                    if (found->remoteLastMs != 0)
+                    {
+                        const float repDt = (nowMs - found->remoteLastMs) / 1000.0f;
+                        const float rdx = newTx - found->remoteLastTx;
+                        const float rdy = newTy - found->remoteLastTy;
+                        const float rdist = sqrtf(rdx * rdx + rdy * rdy);
+                        if (repDt > 0.005f && repDt < 0.5f && rdist < 8.0f)
+                        {
+                            float vx = rdx / repDt, vy = rdy / repDt;
+                            const float sp = sqrtf(vx * vx + vy * vy);
+                            if (sp > 0.2f)
+                            {
+                                if (sp > 25.0f) { vx *= 25.0f / sp; vy *= 25.0f / sp; }  // 500px/s 封顶
+                                found->remoteVX = found->remoteVX * 0.3f + vx * 0.7f;
+                                found->remoteVY = found->remoteVY * 0.3f + vy * 0.7f;
+                            }
+                            else
+                            {
+                                found->remoteVX = 0.0f; found->remoteVY = 0.0f;
+                            }
+                        }
+                        else if (rdist >= 8.0f || repDt >= 0.5f)
+                        {
+                            found->remoteVX = 0.0f; found->remoteVY = 0.0f;
+                        }
+                    }
+                    found->remoteLastTx = newTx;
+                    found->remoteLastTy = newTy;
+                    found->remoteLastMs = nowMs;
+                    found->remoteTargetX = newTx;
+                    found->remoteTargetY = newTy;
                     found->remoteWalking = pa.walking;
+                    found->remoteIsTeamLeader = pa.isTeamLeader;
+                    found->remoteTitle = pa.title;
+                    found->nameColor = { (Uint8)((pa.nameColor >> 24) & 0xFF), (Uint8)((pa.nameColor >> 16) & 0xFF),
+                                         (Uint8)((pa.nameColor >> 8) & 0xFF),  (Uint8)(pa.nameColor & 0xFF) };
                     found->remoteDir8   = pa.direction;
                     found->remoteBattleId = pa.battleId;
                     found->remotePetShape = pa.petShape;
@@ -12644,6 +12806,17 @@ std::function<void()> openDivineFn;
                 const int mapId = MapIdFromPath(currentMapFile);
                 gameUI.infoBar.SetWorld(mapId, MapNameTable::NameOf(mapId),
                                         tileX, (int)(map->height / 20) - tileY);
+                // 小地图窗口开着时：主角点实时跟随；停步后路径红点/抵达标记隐藏（同 lua 是否移动）
+                if (miniMapWindow.IsOpen() && miniMapWindow.MapId() == mapId) {
+                    miniMapWindow.UpdateHeroTile(heroWorldX / 20.0f, heroWorldY / 20.0f);
+                    miniMapWindow.SetMoving(isWalking);
+                }
+                // 圆形缩略图开着时：切图 → 跟着换；每帧同步主角位置 → 缩略图跟着角色滚动
+                if (mapThumbWindow.IsOpen()) {
+                    if (mapThumbWindow.MapId() != mapId)
+                        mapThumbWindow.SetMap(mapId, MapNameTable::NameOf(mapId));
+                    mapThumbWindow.UpdateHero(heroWorldX, heroWorldY, map->width, map->height);
+                }
             }
             uiManager.Render();//窗口
             // 模态窗最后画：拆分窗 / 确认购买
@@ -14968,6 +15141,7 @@ std::function<void()> openDivineFn;
                         mountWindow.CenterOn(SCREEN_W, SCREEN_H);
                         mountSkillWindow.CenterOn(SCREEN_W, SCREEN_H);
                         miniMapWindow.CenterOn(SCREEN_W, SCREEN_H);
+                        mapThumbWindow.CenterOn(SCREEN_W, SCREEN_H);
                         worldMapWindow.CenterOn(SCREEN_W, SCREEN_H);
                         partnerWindow.CenterOn(SCREEN_W, SCREEN_H);
             gmWindow.CenterOn(SCREEN_W, SCREEN_H);
@@ -15631,15 +15805,78 @@ std::function<void()> openDivineFn;
                                         clickedNpc = true;
                                         break;
                                     }
+                                    // ---- 多开跟随前置①：必须处于「组队选目标态」 ----
+                                    //   和本地组队一致：先按 Alt+T 或点底部组队按钮（鼠标指针变成旗子）再点队长；
+                                    //   普通左键直接点人不进入跟随，也不打断当前已有的跟随。
+                                    if (targetMode != WorldTargetMode::Team)
+                                    {
+                                        ChatBox::Get().AddInfo("#Y请先按 Alt+T 或点击底部组队按钮（鼠标变成旗子）后再点击队长跟随。");
+                                        Log("[FOLLOW] 点中远端角色 %s roleId=%lld（未处于组队选目标态）→ 不跟随，提示先 Alt+T\n",
+                                            npc.name.c_str(), (long long)npc.remoteRoleId);
+                                        clickedNpc = true;
+                                        break;
+                                    }
+                                    // ---- 多开跟随前置②：和伙伴系统的参战前置一样，只允许点「队长状态」的角色 ----
+                                    //   对方没有建立队伍 / 已离开队伍（头顶无队长标记）→ 只提示点击者，不开始跟随、不动原跟随。
+                                    if (!npc.remoteIsTeamLeader)
+                                    {
+                                        // 不是队长：取消鼠标的组队选目标态（旗子光标复原），并提示不能点击
+                                        EndWorldTarget();
+                                        ChatBox::Get().AddInfo("#Y" + npc.name + " 该角色不是队长，不能点击。");
+                                        Log("[FOLLOW] 点中远端角色 %s roleId=%lld（非队长状态）→ 取消组队光标，提示：该角色不是队长，不能点击\n",
+                                            npc.name.c_str(), (long long)npc.remoteRoleId);
+                                        clickedNpc = true;
+                                        break;
+                                    }
+                                    // ---- 多开跟随前置③：队长最多带 4 个队友，按节号 1..4 排队（贪吃蛇队形） ----
+                                    //   从共享世界表统计「正在跟同一个队长」的其他进程占了哪些节号；
+                                    //   已满 4 人 → 取消组队光标并提示；否则分配最小空闲节号，紧跟队长排后面。
+                                    int myFollowSlot = 0;
+                                    if (followRemoteRoleId == npc.remoteRoleId &&
+                                        remoteFollowSlotIndex >= 1 && remoteFollowSlotIndex <= 4)
+                                    {
+                                        myFollowSlot = remoteFollowSlotIndex;   // 自己已经在跟这位队长：保留原节号
+                                    }
+                                    else
+                                    {
+                                        int usedMask = 0;
+                                        NetAvatar fpeers[16];
+                                        const int fn = PlayerWorld::Peers(fpeers, 16);
+                                        for (int fi = 0; fi < fn; ++fi)
+                                        {
+                                            const NetAvatar& fp = fpeers[fi];
+                                            if (fp.roleId == roleId) continue;   // 不统计自己
+                                            if (fp.followLeaderId == npc.remoteRoleId &&
+                                                fp.followSlot >= 1 && fp.followSlot <= 4)
+                                                usedMask |= (1 << (fp.followSlot - 1));
+                                        }
+                                        for (int s = 1; s <= 4; ++s)
+                                            if ((usedMask & (1 << (s - 1))) == 0) { myFollowSlot = s; break; }
+                                        if (myFollowSlot == 0)
+                                        {
+                                            EndWorldTarget();
+                                            ChatBox::Get().AddInfo("#Y" + npc.name + " 的队伍跟随人数已满（最多4人），不能跟随。");
+                                            Log("[FOLLOW] 点中队长 %s roleId=%lld 已满4人（usedMask=%d）→ 取消组队光标并提示\n",
+                                                npc.name.c_str(), (long long)npc.remoteRoleId, usedMask);
+                                            clickedNpc = true;
+                                            break;
+                                        }
+                                    }
                                     followSim = false; simPlayer = nullptr;   // 停掉本地模拟玩家跟随
                                     followRemoteRoleId = npc.remoteRoleId;
+                                    remoteFollowSlotIndex = myFollowSlot;     // 第几节（1..4），决定落后距离 = 节号 × 48
+                                    EndWorldTarget();   // 选完队长，旗子光标复位为普通光标（同给予/交易选完目标）
+                                    remoteLeadTrail.Clear();
+                                    remoteFollowSlot.Reset();
+                                    remoteLeadPrevInit = false;
+                                    remoteFollowJoinAt = 0;
                                     heroPath.clear(); heroPathIdx = 0;
                                     isWalking = false;
                                     char fb[160];
-                                    snprintf(fb, sizeof(fb), "#Y开始跟随队友：%s#n", npc.name.c_str());
+                                    snprintf(fb, sizeof(fb), "#Y开始跟随队长：%s（第%d节）#n", npc.name.c_str(), myFollowSlot);
                                     ChatBox::Get().AddInfo(fb);
-                                    Log("[FOLLOW] 左键点中队友 %s roleId=%lld → 跟随（跨图自动跟随）\n",
-                                        npc.name.c_str(), (long long)npc.remoteRoleId);
+                                    Log("[FOLLOW] 左键点中队长 %s roleId=%lld → 跟随（第%d节，跨图自动跟随）\n",
+                                        npc.name.c_str(), (long long)npc.remoteRoleId, myFollowSlot);
                                     break;
                                 }
                                 // ---- 点中"队伍里的队友"：不拆队、不改跟随目标，只提示点队长 ----
@@ -16422,34 +16659,6 @@ std::function<void()> openDivineFn;
                         if (inBattle) ExitBattle();
                         break;
                     }
-                    case SDLK_F3: {   // F3：逐帧 key（cptmain / lua 原始口径，底环会上下摆）
-                        if (csq) {
-                            csq->SetAnchor(Was::Anchor::FrameKey);
-                            csq->SetAnchorOffset(0, 0);
-                            Log("[ANCHOR] 逐帧key（cptmain/lua 原样，底环随 key 上下摆）\n");
-                        }
-                        break;
-                    }
-                    case SDLK_F4: {   // F4：实心主体（环带）下沿贴地，默认
-                        if (csq) {
-                            csq->SetAnchor(Was::Anchor::ContentBase);
-                            csq->SetAnchorOffset(0, 0);
-                            Log("[ANCHOR] 实心环带下沿贴地（环不再上下摆）\n");
-                        }
-                        break;
-                    }
-                    case SDLK_F5: {   // F5：冻结/解冻单帧
-                        if (csq) {
-                            csqFreeze = !csqFreeze;
-                            if (csqFreeze) {
-                                csqFreezeFrame = csq->GetCurrentFrame();
-                                // Log("[FREEZE] 冻结在第%d帧（F6上一帧 / F7下一帧）\n", csqFreezeFrame);
-                            } else {
-                                // Log("[FREEZE] 解冻，恢复播放\n");
-                            }
-                        }
-                        break;
-                    }
                     case SDLK_F8: {   // F8：一键切换跟随模拟玩家（不用点准像素也能测）
                         followSim = !followSim;
                         ResetFollowTrail();
@@ -16473,25 +16682,6 @@ std::function<void()> openDivineFn;
                             simPlayer = nullptr;
                         }
                         Log("[FOLLOW] %s\n", followSim ? "开始跟随模拟玩家" : "取消跟随");
-                        break;
-                    }
-                    case SDLK_F6: {   // F6：冻结时看上一帧
-                        if (csq && csqFreeze) {
-                            csqFreezeFrame = (csqFreezeFrame - 1 + csq->GetTotalFrames()) % csq->GetTotalFrames();
-                            csq->SetFrame(csqFreezeFrame);
-                            // Log("[FREEZE] 第%d帧\n", csqFreezeFrame);
-                        }
-                        break;
-                    }
-                    case SDLK_F7: {   // F7：冻结时看下一帧
-                        if (csq && csqFreeze) {
-                            csqFreezeFrame = (csqFreezeFrame + 1) % csq->GetTotalFrames();
-                            csq->SetFrame(csqFreezeFrame);
-                            // Log("[FREEZE] 第%d帧\n", csqFreezeFrame);
-                        }
-                        break;
-                    }
-                    case SDLK_F2: {   // F2：传送圈逐帧边框开关
                         break;
                     }
                     case SDLK_F9: {   // F9：召唤兽进队（我方 pos6，召唤兽自带内丹随参战生效）
@@ -16523,27 +16713,8 @@ std::function<void()> openDivineFn;
                         Log("FlyMode = %s\n", flyMode ? "ON(无视障碍)" : "OFF(障碍寻路)");
                         break;
                     }
-                    case SDLK_y: {   // Y 键：减音量
-                        bgm::adjust_volume(-10);
-                        Log("BGM 音量: %d%%\n", bgm::get_volume());
-                        break;
-                    }
-                    case SDLK_u: {   // U 键：加音量
-                        bgm::adjust_volume(+10);
-                        Log("BGM 音量: %d%%\n", bgm::get_volume());
-                        break;
-                    }
-                    case SDLK_LEFTBRACKET: {   // [ ：镜头调参，切换选中参数（循环回 -1 即关闭面板）
-                        g_camTuneSel = (g_camTuneSel >= 0) ? -1 : 0;
-                        CamTuneLog();
-                        break;
-                    }
-                    case SDLK_MINUS:      { CamTuneStep(-1); break; }   // - ：当前参数减小
-                    case SDLK_EQUALS:     { CamTuneStep(+1); break; }   // = (或 +) ：当前参数增大
-                    case SDLK_RIGHTBRACKET:{ CamTuneReset();  break; }  // ] ：复位默认值
-                    case SDLK_BACKSLASH:  {   // \ ：写日志（微调模式下=把当前特效坐标落表）
+                    case SDLK_BACKSLASH:  {   // \ ：装饰特效微调模式下把当前坐标落表
                         if (sceneAnims.Calib()) sceneAnims.DumpCalib();
-                        else CamTuneLog();
                         break;
                     }
                     // ── 装饰特效微调：唯一开关是 F1（在事件链最前面已处理），这里只留方向键兜底 ──
@@ -16714,6 +16885,7 @@ std::function<void()> openDivineFn;
                     const char* fe = getenv("GDXY2_FOLLOW");
                     if (fe && atoi(fe) > 0) {
                         followRemoteRoleId = atoll(fe);
+                        remoteFollowSlotIndex = 1;   // 测试钩子默认第 1 节
                         Log("[FOLLOW] 测试钩子：跟随角色 %lld\n", (long long)followRemoteRoleId);
                     }
                 }
@@ -16913,6 +17085,10 @@ std::function<void()> openDivineFn;
                                 heroWorldY = std::max(0.0f, std::min(heroWorldY, (float)map->height - 1));
                                 targetWorldX = heroWorldX; targetWorldY = heroWorldY;
                                 heroPath.clear(); heroPathIdx = 0; isWalking = false;
+                                remoteLeadTrail.Clear();
+                                remoteFollowSlot.Reset();
+                                remoteLeadPrevInit = false;
+                                remoteFollowJoinAt = 0;
                                 hero->Play(HeroAnim::Action::Stand);
                                 ChatBox::Get().AddInfo("#Y已跟随队长进入新的场景。");
                                 Log("[FOLLOW] 跟随队长换图 → %s 落点(%.0f,%.0f)\n",
@@ -16922,64 +17098,160 @@ std::function<void()> openDivineFn;
                     }
                     else
                     {
-                        // ---- 对齐 lua 客户端 控制.lua:控制:更新(dt) 的「队友跟随」----
-                        //   lua\lua-Client\对象\基类\控制.lua:
-                        //     if self.是否移动 then
-                        //         if self.队伍 then
-                        //             for i, v in pairs(self.队伍) do
-                        //                 if self.xy:取距离(v.xy) > i*30 then
-                        //                     v:队友移动(self.xy:取距离坐标(i*30, self.xy:取弧度(v.xy)), self._模式)
-                        //                     v:置方向(self.方向)          -- ★ 队友方向 = 队长方向
-                        //         ...
-                        //         if self.队伍 and not self.是否移动 then
-                        //             for i, v in pairs(self.队伍) do
-                        //                 v:开始移动(self.xy:取距离坐标(i*20, self.xy:取弧度(v.xy)))
-                        //   也就是说队员是「沿 队长→队员 的方向，离队长 i*30（走）/ i*20（停）像素」，
-                        //   所以并不重叠；方向则直接照抄队长的八方向。
-                        //   （服务端的 角色_移动更新 只是把逻辑坐标同步成队长那份，客户端表现靠这段。）
+                        // ---- 远端队友跟随：对齐点假人 / 伙伴系统的「共享折线 + 弧长节距」----
+                        //   旧写法是「队长→队员方向固定落后 30px」，队长一直跑时队员最高同速 200，
+                        //   网络抖动/插值稍慢就会越拉越远；现在改成和假人/伙伴同一套 TeamFollow：
+                        //   · 采样队长实际走过的折线，按弧长落后 kFollowSlotLag（停步收拢到 kFollowSlotLagMin）；
+                        //   · 跟随时速度 HERO_RUN_SPEED，落后多了可提速到 1.25× 追回（同伙伴）；
+                        //   · 方向取折线前方切线（稳定化），站住时朝向跟队长一致；
+                        //   · 并队被墙挡住时走 A*，和假人/伙伴完全一致。
                         const float px = tgt->worldX * 20.0f, py = tgt->worldY * 20.0f;
-                        const bool leaderWalk = (tgt->remoteWalking != 0);
-                        const float wantDist = leaderWalk ? 30.0f : 20.0f;   // i=1（第一个队员）
-                        float ddx = heroWorldX - px, ddy = heroWorldY - py;
-                        float dd = sqrtf(ddx * ddx + ddy * ddy);
-                        if (dd < 0.5f) { ddx = 0.0f; ddy = 1.0f; dd = 1.0f; }  // 刚好重叠时默认站下方
-                        const float tx = px + ddx / dd * wantDist;
-                        const float ty = py + ddy / dd * wantDist;
-
-                        // 队友移动速度：run 200 / walk 95（控制.lua:队友移动）
-                        const float spd = leaderWalk ? 200.0f : 95.0f;
-                        float mx = tx - heroWorldX, my = ty - heroWorldY;
-                        const float md = sqrtf(mx * mx + my * my);
-                        const float step = spd * dt;
-                        if (md <= step || md < 0.5f)
+                        // ---- 队形自动补位：有队友中途离队时，后面的节依次前移，不留空位 ----
+                        //   收集所有正在跟同一个队长的进程（含自己），按原节号从小到大（同节按 roleId）重排为 1..N；
+                        //   每帧本地根据共享表自己算，所有人算出来一致 → 2 节离队后 3→2、4→3，蛇身保持紧凑。
+                        if (remoteFollowSlotIndex >= 1 && remoteFollowSlotIndex <= 4)
                         {
-                            heroWorldX = tx; heroWorldY = ty;
+                            struct SlotEnt { int slot; long long rid; };
+                            SlotEnt se[16];
+                            int sn = 0;
+                            se[sn].slot = remoteFollowSlotIndex; se[sn].rid = roleId; ++sn;
+                            NetAvatar fpeers[16];
+                            const int fsn = PlayerWorld::Peers(fpeers, 16);
+                            for (int fi = 0; fi < fsn; ++fi)
+                            {
+                                const NetAvatar& fp = fpeers[fi];
+                                if (fp.roleId == roleId) continue;
+                                if (fp.followLeaderId == followRemoteRoleId &&
+                                    fp.followSlot >= 1 && fp.followSlot <= 4)
+                                {
+                                    se[sn].slot = fp.followSlot; se[sn].rid = fp.roleId; ++sn;
+                                }
+                            }
+                            // 插入排序（最多 5 条）：先按节号，再按 roleId，保证所有人排序结果一致
+                            for (int a = 1; a < sn; ++a)
+                            {
+                                SlotEnt key = se[a]; int b = a - 1;
+                                while (b >= 0 && (se[b].slot > key.slot ||
+                                       (se[b].slot == key.slot && se[b].rid > key.rid)))
+                                { se[b + 1] = se[b]; --b; }
+                                se[b + 1] = key;
+                            }
+                            int newSlot = remoteFollowSlotIndex;
+                            for (int a = 0; a < sn; ++a)
+                                if (se[a].rid == roleId) { newSlot = a + 1; break; }
+                            if (newSlot != remoteFollowSlotIndex)
+                            {
+                                Log("[FOLLOW] 队形补位：%lld 第%d节 → 第%d节（当前共%d名跟随者）\n",
+                                    (long long)roleId, remoteFollowSlotIndex, newSlot, sn - 1);
+                                remoteFollowSlotIndex = newSlot;
+                            }
+                        }
+                        // 节间距 = 节号 × 48（站住收拢到 节号 × 34），和伙伴/假人队形完全同一公式；
+                        //   第1节跟在队长身后48px，第2节96px，第3节144px，第4节192px → 贪吃蛇一字排开不重叠。
+                        const int fslot = std::max(1, std::min(4, remoteFollowSlotIndex));
+                        const float slotLag    = kFollowSlotLag    * (float)fslot;
+                        const float slotLagMin = kFollowSlotLagMin * (float)fslot;
+
+                        // 队长这一帧有没有真的在走（用来决定收拢队形；换图瞬移不算）
+                        bool leaderMoving = false;
+                        if (remoteLeadPrevInit) {
+                            const float dlx = px - remoteLeadPrevX, dly = py - remoteLeadPrevY;
+                            const float d2 = dlx * dlx + dly * dly;
+                            leaderMoving = (d2 > 0.16f && d2 < 400.0f * 400.0f);
+                        }
+                        remoteLeadPrevX = px; remoteLeadPrevY = py; remoteLeadPrevInit = true;
+
+                        remoteLeadTrail.Push(px, py);
+                        const float rDrop = remoteLeadTrail.Trim(px, py, slotLag * 6.0f + 900.0f);
+                        if (rDrop > 0.0f) remoteFollowSlot.ShiftArc(rDrop);
+
+                        TeamFollow::ClearCheck RLine = [&](float x0, float y0, float x1, float y1) {
+                            return LineClear(x0, y0, x1, y1);
+                        };
+
+                        float hmx = 0.0f, hmy = 0.0f, hqx = px, hqy = py;
+                        float hArc = 0.0f, hDist = 0.0f;
+                        float hdx = 0.0f, hdy = 0.0f; bool hmoving = false;
+                        const char* hmode = "站住";
+                        // 基础速度比队长 200 略快 10%：同机跨进程晚 1 帧读到队长，留一点余量把这几像素亏空逐帧抹平
+                        // （实际位移仍被目标弧长 clamp 住，画面移动速度=队长 200；追队上限 250 同伙伴）
+                        const bool ok = remoteFollowSlot.Update(remoteLeadTrail, px, py, leaderMoving,
+                                                                slotLag, slotLagMin, dt,
+                                                                HERO_RUN_SPEED * 1.15f, HERO_RUN_SPEED * 1.25f,
+                                                                heroWorldX, heroWorldY, hmx, hmy, hmode,
+                                                                hArc, hDist, hqx, hqy, hdx, hdy, hmoving, RLine);
+                        if (!ok)
+                        {
+                            // 并队被墙挡住：A* 到队形点再沿路点走（节流 400ms，和假人/伙伴同口径）
+                            if (SDL_GetTicks() - remoteFollowJoinAt >= 400 || heroPathIdx >= heroPath.size())
+                            {
+                                remoteFollowJoinAt = SDL_GetTicks();
+                                StartHeroMove(hqx, hqy);
+                            }
+                            hmx = hmy = 0.0f;
+                            if (heroPathIdx < heroPath.size())
+                            {
+                                const float gx = heroPath[heroPathIdx].first, gy = heroPath[heroPathIdx].second;
+                                const float dx = gx - heroWorldX, dy = gy - heroWorldY;
+                                const float d  = sqrtf(dx * dx + dy * dy);
+                                const float step = HERO_RUN_SPEED * 1.25f * dt;
+                                if (d <= step) { hmx = dx; hmy = dy; heroWorldX = gx; heroWorldY = gy; ++heroPathIdx; }
+                                else           { hmx = dx / d * step; hmy = dy / d * step; heroWorldX += hmx; heroWorldY += hmy; }
+                                if (hmx * hmx + hmy * hmy > 1.0f) { hdx = hmx; hdy = hmy; hmoving = true; }
+                            }
+                            else
+                            {
+                                // A* 也走不通（起点在障碍格/隔水）：近距离直追，超过 600px 才并回队形点防掉队
+                                const float bx = hqx - heroWorldX, by = hqy - heroWorldY;
+                                const float bd = sqrtf(bx * bx + by * by);
+                                if (bd > 600.0f)
+                                {
+                                    heroWorldX = hqx; heroWorldY = hqy;
+                                    remoteFollowSlot.Reset();
+                                    heroPath.clear(); heroPathIdx = 0;
+                                }
+                                else if (bd > 1.0f)
+                                {
+                                    const float step = HERO_RUN_SPEED * 1.25f * dt;
+                                    const float s = (bd <= step) ? 1.0f : step / bd;
+                                    hmx = bx * s; hmy = by * s; heroWorldX += hmx; heroWorldY += hmy;
+                                    if (hmx * hmx + hmy * hmy > 1.0f) { hdx = hmx; hdy = hmy; hmoving = true; }
+                                }
+                            }
+                            hmode = "并队";
+                        }
+                        else { heroPath.clear(); heroPathIdx = 0; }
+
+                        targetWorldX = heroWorldX; targetWorldY = heroWorldY;
+
+                        // 朝向 / 动作：真正挪动了才播 Run（方向取折线切线稳定化），站住时朝向跟队长一致
+                        const bool movedNow = (hmx * hmx + hmy * hmy) > 0.25f;
+                        if (movedNow && (hdx != 0.0f || hdy != 0.0f))
+                        {
+                            heroDir8 = GetDirection(hdx, hdy, 8);
+                            hero->SetDirection(GetDirection(hdx, hdy, hero->GetDirectionCount()));
+                            hero->Play(HeroAnim::Action::Run);
+                            isWalking = true;
                         }
                         else
                         {
-                            heroWorldX += mx / md * step;
-                            heroWorldY += my / md * step;
+                            if (tgt->remoteDir8 >= 0 && tgt->remoteDir8 < 8) heroDir8 = tgt->remoteDir8;
+                            hero->Play(HeroAnim::Action::Stand);
+                            hero->SetDirection(heroDir8);
+                            isWalking = false;
                         }
-                        targetWorldX = heroWorldX; targetWorldY = heroWorldY;
-                        heroPath.clear(); heroPathIdx = 0;
 
-                        // 方向：lua 控制.lua 的 v:置方向(self.方向) —— 跟队长一致
-                        if (tgt->remoteDir8 >= 0) heroDir8 = tgt->remoteDir8;
-                        isWalking = (md > 1.0f) || leaderWalk;
-                        hero->SetDirection(heroDir8);        // 参数是八方向，Was 按方向组数折算
-                        hero->Play(isWalking ? HeroAnim::Action::Run : HeroAnim::Action::Stand);
+                        static Uint32 rLogAt = 0;
+                        if (SDL_GetTicks() - rLogAt > 1000)
                         {
-                            static int logDir = -1;
-                            static Uint32 logAt = 0;
-                            if (logDir != heroDir8 || SDL_GetTicks() - logAt > 1000)
-                            {
-                                logDir = heroDir8;
-                                logAt = SDL_GetTicks();
-                                Log("[FOLLOW] 跟队长 roleId=%lld 我(%.0f,%.0f) 队长(%.0f,%.0f) 距离=%.0f 朝向=%d 走=%d\n",
-                                    (long long)followRemoteRoleId, heroWorldX, heroWorldY, px, py,
-                                    sqrtf((heroWorldX - px) * (heroWorldX - px) + (heroWorldY - py) * (heroWorldY - py)),
-                                    heroDir8, (int)isWalking);
-                            }
+                            rLogAt = SDL_GetTicks();
+                            float behind = remoteLeadTrail.TotalLength(px, py) - hArc;
+                            if (strcmp(hmode, "并队") == 0)
+                                behind = sqrtf((px - heroWorldX) * (px - heroWorldX) + (py - heroWorldY) * (py - heroWorldY));
+                            Log("[FOLLOW] 跟队长 roleId=%lld 第%d节 %s 我(%.0f,%.0f) 队长(%.0f,%.0f) 距离=%.0f 落后=%.0f 应落后=%.0f 偏差=%+.0f 朝向=%d\n",
+                                (long long)followRemoteRoleId, fslot, hmode, heroWorldX, heroWorldY, px, py,
+                                sqrtf((heroWorldX - px) * (heroWorldX - px) + (heroWorldY - py) * (heroWorldY - py)),
+                                behind, remoteFollowSlot.lagNow, behind - remoteFollowSlot.lagNow, heroDir8);
                         }
                     }
                 }
@@ -17745,30 +18017,18 @@ std::function<void()> openDivineFn;
             //     · 走路时角色的屏幕位置恒定不动，动的是地图；停下镜头立刻停；
             //     · 到地图边界镜头夹住，角色自然走到屏幕边缘（原作同样如此）；
             //     · 换图/瞬移：因为每帧是"绝对赋值"而不是增量，当帧就归位，不需要特判。
-            //   可选死区（默认 0 = 完全钉住）：GDXY2_CAM_DEADZONE=<px> 或 [ 面板在线调。
+            //   可选死区（默认 0 = 完全钉住）：GDXY2_CAM_DEADZONE=<px>。
             //     dz>0 时角色可在锚点 ±dz 内自由走动（镜头完全不动），越过边界才把镜头推到位。
             if (map) {
                 const float CAM_HALF_W = SCREEN_W * 0.5f, CAM_HALF_H = SCREEN_H * 0.5f;
 
-                static bool  camTuneInit = false;
-                if (!camTuneInit) { camTuneInit = true; if (getenv("GDXY2_CAMTUNE")) g_camTuneSel = 0; }
-                if (getenv("GDXY2_CAMTUNE_DEMO")) {   // 自检：程序内走一遍 选参数/减/加/日志
-                    static Uint32 demoBase = 0; static int stage = -1;
-                    if (!demoBase) demoBase = SDL_GetTicks() + 1;
-                    int t = (int)(SDL_GetTicks() - demoBase);
-                    if (stage < 0 && t > 1500) { stage = 0; g_camTuneSel = 0; CamTuneLog(); }
-                    if (stage == 0 && t > 2200) { stage = 1; CamTuneStep(-1); CamTuneStep(-1); }
-                    if (stage == 1 && t > 2800) { stage = 2; CamTuneStep(+1); CamTuneStep(+1); }
-                    if (stage == 2 && t > 3400) { stage = 3; CamTuneLog(); }
-                }
-
-                // 死区半宽：环境变量优先（只在启动时读一次），否则用面板值
+                // 死区半宽：环境变量（只在启动时读一次）
                 static float deadZoneEnv = -0.001f;
                 if (deadZoneEnv < -0.0005f) {
                     const char* e = getenv("GDXY2_CAM_DEADZONE");
                     deadZoneEnv = e ? std::max(0.0f, (float)atof(e)) : 0.0f;
                 }
-                const float dz = (deadZoneEnv > 0.0f) ? deadZoneEnv : g_camDeadZone;
+                const float dz = deadZoneEnv;
 
                 if (dz <= 0.0f) {
                     // 1:1 锁定：镜头 = 角色 - 半个视口 → 角色屏幕位置恒为锚点，一动不动
@@ -17794,10 +18054,6 @@ std::function<void()> openDivineFn;
                 }
                 camX = ClampCamAxis(camX, map->width,  SCREEN_W);
                 camY = ClampCamAxis(camY, map->height, SCREEN_H);
-
-                g_camHeroSX  = heroWorldX - camX;
-                g_camHeroSY  = heroWorldY - camY;
-                g_camHeroSpd = 0.0f;
 
                 // 逐帧镜头日志默认关闭（会刷屏），需要时用 GDXY2_CAMDBG=1 打开
                 static int camDbgOn = -1;
@@ -17955,8 +18211,8 @@ std::function<void()> openDivineFn;
                     if (mapAddFx[i].was && mapAddFx[i].was->IsPlaying()) mapAddFx[i].was->Update();
                 // 队长头顶特效：lua 播放(true) 常驻循环，一直喂帧
                 if (heroLeaderFx && heroLeaderFx->IsPlaying()) heroLeaderFx->Update();
-                if (!csqFreeze) csq->Update(dt);   // 和 Lua 一样由外部喂 dt，别让动画自己抓墙钟
-            if (!csqFreeze && csq->GetCurrentFrame() != csqLastFrame) {
+                csq->Update(dt);   // 和 Lua 一样由外部喂 dt，别让动画自己抓墙钟
+            if (csq->GetCurrentFrame() != csqLastFrame) {
                 csqLastFrame = csq->GetCurrentFrame();
                 // 自检：GDXY2_CSQFRAMELOG=1 打印每帧间隔，核对是否 125ms（lua 1/8）
                 if (getenv("GDXY2_CSQFRAMELOG"))
@@ -20247,6 +20503,7 @@ std::function<void()> openDivineFn;
             const float keepD2 = NPC_KEEP_DISTANCE * NPC_KEEP_DISTANCE;
             // 同机多开：先同步远端角色（增删 / 目标位置），再做 NPC 的加载与更新
             SyncNetWorld(dt);
+            stealthForceShow = gmWindow.Inited() && gmWindow.ShowStealthNpc();
             for (auto& npc : npcList)
             {
                 if (npc.remotePlayer) continue;   // 远端真人由网络驱动，不做距离卸载
@@ -20272,9 +20529,22 @@ std::function<void()> openDivineFn;
                 {
                     // ---- 远端真人：位置按上报目标插值过去（20Hz 上传也不会抖），
                     //      动作跟着"是否在走"切 run/stand，不跑任何 NPC AI ----
-                    const float NET_SPEED = 150.0f;     // 像素/秒
-                    float dxp = (npc.remoteTargetX - npc.worldX) * 20.0f;
-                    float dyp = (npc.remoteTargetY - npc.worldY) * 20.0f;
+                    // 速度必须不低于角色跑速 200，并留 1.25× 余量追回网络/轮询延迟（同伙伴追队速度），
+                    // 原来 150 会比队长越拖越远，跟随者看到的队长坐标本身就是滞后的。
+                    const float NET_SPEED = 250.0f;     // 像素/秒
+                    // 两次上报之间按估出的速度做航位外推，让远端角色逐帧连续移动（不走走停停）
+                    float effTx = npc.remoteTargetX, effTy = npc.remoteTargetY;
+                    if (npc.remoteWalking && npc.remoteLastMs != 0)
+                    {
+                        const float age = (SDL_GetTicks() - npc.remoteLastMs) / 1000.0f;
+                        if (age > 0.0f && age < 0.2f)
+                        {
+                            effTx += npc.remoteVX * age;
+                            effTy += npc.remoteVY * age;
+                        }
+                    }
+                    float dxp = (effTx - npc.worldX) * 20.0f;
+                    float dyp = (effTy - npc.worldY) * 20.0f;
                     float dist = sqrtf(dxp * dxp + dyp * dyp);
 
                     // ★ 朝向：优先照抄对面上报的八方向（lua 角色.方向 直接下发）；
@@ -20292,7 +20562,7 @@ std::function<void()> openDivineFn;
                         }
                     }
 
-                    if (dist > 1.0f)
+                    if (dist > 0.5f)
                     {
                         float step = NET_SPEED * dt;
                         if (step > dist) step = dist;
@@ -21502,7 +21772,7 @@ std::function<void()> openDivineFn;
                     //   自走队伍的队长（freeTeamLeader）在 lua 里就是"置队长(true)"的那个对象，
                     //   头顶要和主角一样挂 leader 特效；队员不挂。
                     //   帧推进：这里每帧 Render 前顺手 Update 一次（地图上没有别处统一推进这条动画）。
-                    if (npc.freeTeamLeader && npc.visible)
+                    if ((npc.freeTeamLeader || (npc.remotePlayer && npc.remoteIsTeamLeader)) && npc.visible)
                     {
                         if (!npcLeaderFx) npcLeaderFx = MakeLeaderFx();
                         if (npcLeaderFx)
@@ -21551,12 +21821,32 @@ std::function<void()> openDivineFn;
                     //   锚点同样是脚底 +10，和伙伴/主角完全一个口径。
                     //   ★ 颜色不替换：仍然用 npc.nameColor（假人的转生色 / 伙伴=主角色），只加阴影。
                     //   其余 NPC（摊位、怪、任务 NPC、散落路人假人）仍用烘进纹理的黄色名字，一律不动。
-                    const bool isTeamMember = (npc.type == NpcType::Player) &&
-                                              (npc.teamSlot > 0 || npc.freeTeamId > 0 ||
-                                               npc.partnerSlot > 0 || npc.remotePlayer);
+                    // 远端真人建的是 NpcType::Static（不跑 NPC AI），类型不是 Player，这里必须单独放行，
+                    //   否则会掉进下面 nameTexture 分支：16px 烘死的纯色字、无阴影、无称谓。
+                    const bool isTeamMember = npc.remotePlayer ||
+                                              ((npc.type == NpcType::Player) &&
+                                               (npc.teamSlot > 0 || npc.freeTeamId > 0 || npc.partnerSlot > 0));
                     if (isTeamMember) {
                         const SDL_Color nmCol = (npc.partnerSlot > 0) ? HeroNameColor() : npc.nameColor;
-                        DrawPlayerName(npc.name, sx, sy, nmCol);
+                        // 远端真人有称谓：和主角一样 称谓在脚底+10、名字下移到 +30（称谓色 128,192,255 / 阴影 32,48,63）
+                        const bool hasRemoteTitle = npc.remotePlayer && !npc.remoteTitle.empty();
+                        if (hasRemoteTitle && TextRender::Get().Ready())
+                        {
+                            int tw = 0, th = 0;
+                            TextRender::Get().Measure(npc.remoteTitle, 17, false, &tw, &th, false);
+                            const int tx = sx - tw / 2;
+                            const int ty = sy + 10;
+                            TextStyle tts;
+                            tts.size    = 17;
+                            tts.bold    = false;
+                            tts.shadow  = false;
+                            tts.luaFace = false;
+                            tts.color   = SDL_Color{ 32, 48, 63, 255 };
+                            TextRender::Get().Draw(npc.remoteTitle, tx + 1, ty + 1, tts);
+                            tts.color   = SDL_Color{ 128, 192, 255, 255 };
+                            TextRender::Get().Draw(npc.remoteTitle, tx, ty, tts);
+                        }
+                        DrawPlayerName(npc.name, sx, sy, nmCol, hasRemoteTitle ? 20 : 0);
                     }
                     else if (npc.nameTexture) {
                         const int NAME_BELOW_FEET = 10;
@@ -21614,20 +21904,6 @@ std::function<void()> openDivineFn;
             ChatBox::Get().RenderTooltip();
             miniMapWindow.RenderHoverTip();   // 小地图悬停坐标提示：压在自绘指针之上
 
-            // ---- 镜头面板（[ 键打开）：只有"死区半宽"一个参数，附角色屏坐标实时读数 ----
-            if (g_camTuneSel >= 0 && TextRender::Get().Ready()) {
-                char line[160];
-                TextStyle ts; ts.size = 14; ts.shadow = true; ts.color = SDL_Color{ 255, 226, 120, 255 };
-                TextStyle tsOn = ts; tsOn.color = SDL_Color{ 120, 255, 140, 255 };
-                int ty = 286;
-                TextRender::Get().Draw("[ 开关面板    - 减    = 加    ] 复位    \\ 存日志", 8, ty, ts); ty += 18;
-                snprintf(line, sizeof(line), "%s0 死区半宽 DEADZONE = %.0f px",
-                         ">> ", g_camDeadZone);
-                TextRender::Get().Draw(line, 8, ty, tsOn); ty += 18;
-                snprintf(line, sizeof(line), "角色屏=(%.2f,%.2f)", g_camHeroSX, g_camHeroSY);
-                TextStyle ts2; ts2.size = 15; ts2.shadow = true; ts2.color = SDL_Color{ 180, 240, 255, 255 };
-                TextRender::Get().Draw(line, 8, ty + 4, ts2);
-            }
             MaybeSaveFrameShot(renderer);
             MaybeSaveEmoteSeq(renderer);
             canvas::Composite(renderer);
@@ -22157,6 +22433,13 @@ int main(int argc,char* argv[])
 #endif
 
 #if defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)
+    // ---- 沉浸式全屏（铺满整屏，状态栏/导航栏都不占地方）----
+    //   走 SDL 自己的 Java 分支 SDLActivity.setWindowStyle(true)：
+    //     · setSystemUiVisibility(0x1706 = FULLSCREEN|HIDE_NAVIGATION|IMMERSIVE_STICKY|LAYOUT_*)
+    //     · Window.addFlags(FLAG_FULLSCREEN)
+    //     · mFullscreenModeActive=true → 系统栏被划出来时 2 秒后自动再藏
+    //   必须赶在建渲染器之前调用：进全屏会让 Surface 变大一点（导航栏那块），
+    //   渲染器还没建就不会出现"输出尺寸和窗口对不上"的一帧。
     SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN);
 #endif
     #if defined(_WIN32)
@@ -22242,7 +22525,8 @@ int main(int argc,char* argv[])
                 IniConfig::ReadInt("gdxy2.ini", "MobileUI", "LeftAdj",  &adjL);
                 IniConfig::ReadInt("gdxy2.ini", "MobileUI", "RightAdj", &adjR);
                 ui::SetSideAdjust(adjL, adjR);
-                IOS_LOG("[safe] 手工微调 左=%+d 右=%+d → 实际内缩 左=%d 右=%d\n",adjL, adjR, ui::SafeLeft(), ui::SafeRight());
+                IOS_LOG("[safe] 手工微调 左=%+d 右=%+d → 实际内缩 左=%d 右=%d\n",
+                        adjL, adjR, ui::SafeLeft(), ui::SafeRight());
             }
             // 上次「站位微调」存下来的参数（默认 = 站位微调程序.py 的采纳值；只移动端读）
             {
@@ -22277,10 +22561,22 @@ int main(int argc,char* argv[])
     }
 #endif
 #if defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)   // 安卓：首启解压进度条 + 「按屏幕密度算的自适应画布」
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+    //   以前这里是死写 800x600 的固定画布：4:3 铺进 20:9 全面屏，左右各留一条大黑边，
+    //   而且 UI 全按 800x600 排，刘海/圆角那块根本不考虑 —— 和 iOS 差一截。
+    //   现在改成和 iOS 等效的口径：画布逻辑尺寸 = 屏幕物理像素 / 屏幕密度（≈ dp，
+    //   6.7 寸 1080x2400@2.75 ≈ 873x393，iOS 是 852x393，同一量级），
+    //   横屏高度不足 393 时按 393 反推缩放（安卓全面屏 dp 只有 344~360，比 iPhone 矮），
+    //   由 canvas::Composite 铺满整屏（画布宽高比 = 屏幕宽高比，所以是等比放大不留黑边），
+    //   UI 照旧按 SCREEN_W/SCREEN_H 自适应，字号/按钮大小和 iOS 一致。
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");   // 线性放大，非整数倍不毛边
     WaitAssetExtract(window, renderer);
-    inputs::SetRenderer(renderer);
+    inputs::SetRenderer(renderer);   // 之后所有 SDL_GetMouseState 都要按画布换算
+
+    // 刘海铺满：画面要画到刘海/挖孔那块（否则那一条是黑的），
+    //   再把无法显示内容的安全区换算成画布坐标让 UI 内缩。
     androidui::ApplyCutoutShortEdges();
+
+    // 屏幕物理尺寸 / 密度（拿不到就用常见全面屏兜底，保证不崩）
     int physW = 0, physH = 0;
     float density = 0.0f;
     androidui::QueryScreen(&physW, &physH, &density);
@@ -22288,14 +22584,21 @@ int main(int argc,char* argv[])
     if (density < 1.0f) density = 1.0f;
     const int landW = (physW > physH ? physW : physH);   // 横屏长边（物理像素）
     const int landH = (physW > physH ? physH : physW);   // 横屏短边（物理像素）
+
     int vw = 0, vh = 0;
     if (const char* cv = getenv("GDXY2_CANVAS"))         // 自检口子：GDXY2_CANVAS=800x600
         sscanf(cv, "%dx%d", &vw, &vh);
     if (vw < 320 || vh < 240)
     {
+        // 像素 / 密度 = dp：和 iOS 的 pt 等效
         float s = density;
+        // 下限：横屏高度至少给到 iPhone 那套 393（852x393）。
+        //   20:9 的安卓机 dp 高度只有 344~360，比 iPhone 矮，
+        //   系统窗（面板约 400 高）/背包这类窗口会顶出屏幕、底部被切。
+        //   按 393 反推缩放，布局空间就和 iOS 一个量级（1080p@3.0 → 872x393）。
         const float kMinH = 393.0f;
         if ((float)landH / s < kMinH) s = (float)landH / kMinH;
+        // 平板 / 电视这种 dp 很大的屏：别把 UI 摊得太小（PC 端 800~1024 宽最好看）
         const float kMaxW = 1100.0f, kMaxH = 700.0f;
         if ((float)landW / s > kMaxW) s = (float)landW / kMaxW;
         if ((float)landH / s > kMaxH) s = (float)landH / kMaxH;
@@ -22303,16 +22606,24 @@ int main(int argc,char* argv[])
         vh = (int)((float)landH / s + 0.5f);
     }
     canvas::InitEx(renderer, vw, vh);
+
+    // 自检：切图过场用的"离屏快照"纹理在真机上到底建不建得出来。
+    //   建不出来 → CreateMapSnapshot 返回 null → 过场完全没效果（就是"安卓切图没特效"的一种成因）。
     {
         SDL_RendererInfo ri{};
         const char* rn = "?";
         if (SDL_GetRendererInfo(renderer, &ri) == 0 && ri.name) rn = ri.name;
-        SDL_Texture* probe = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888,SDL_TEXTUREACCESS_TARGET, vw, vh);
+        SDL_Texture* probe = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888,
+                                               SDL_TEXTUREACCESS_TARGET, vw, vh);
         Log("[SNAP] renderer=%s maxtex=%dx%d 试建离屏纹理 %dx%d = %s%s%s\n",
             rn, ri.max_texture_width, ri.max_texture_height, vw, vh,
             probe ? "OK" : "失败", probe ? "" : " err=", probe ? "" : SDL_GetError());
         if (probe) SDL_DestroyTexture(probe);
     }
+
+    // ---- 刘海/挖孔/圆角安全区：物理像素 → 画布坐标 ----
+    //   口径和 iOS 完全一致：左右内缩，上/下不内缩（顶部信息栏、右上头像、
+    //   底栏/输入框的 y 都和 PC 一模一样）。
     {
         int il = 0, ir = 0, it = 0, ib = 0;
         const bool hasCut = androidui::QuerySafeInsets(&il, &ir, &it, &ib);
@@ -22325,14 +22636,28 @@ int main(int argc,char* argv[])
             if (sl > canvas::GameW() / 6) sl = canvas::GameW() / 6;
             if (sr > canvas::GameW() / 6) sr = canvas::GameW() / 6;
         }
+        // 没有 DisplayCutout（或竖屏只报顶边、左右全 0）的手机：短边 dp <= 500
+        //   视为手机，左右各让 44 画布像素（和 iOS 兜底一致；圆角屏即使没报
+        //   刘海也不会贴边）。旧版按物理像素 <= 900 判断，1080p/1440p 真机
+        //   短边恒 > 900 永远不命中，导致默认不排除安全区 —— 改 dp 口径。
         const float landHdp = (float)landH / density;
         if (sl <= 0 && sr <= 0 && landHdp <= 500.0f) { sl = 44; sr = 44; }
+
+        // 左右补成对称（2026-12-13 用户核对 iOS 后的要求）：
+        //   iOS 的 UIKit 横屏安全区是左右对称的（刘海那侧 44pt，另一侧同为 44pt，
+        //   连圆角/home indicator 一起让开），所以在 iOS 上「边距调节」左右默认值都
+        //   是 42。安卓的 DisplayCutout 只报真实挖孔侧（真机 左=110px、右=0），照搬
+        //   会让右侧 HUD 比 iOS 贴边 42px，看着"iOS 两边都缩、安卓只有一边缩"。
+        //   这里按 iOS 口径把没有挖孔的那一侧补成和挖孔侧一样宽。
+        //   单侧真实挖孔时 float 换算后可能差 1px，取大值保证对称。
         if (sl > 0 || sr > 0) {
             const int m = (sl > sr) ? sl : sr;
             sl = m; sr = m;
         }
+
         ui::SetSafeInsets(sl, sr, 0, 0);
         ui::SetMobileUI(true);   // 系统窗里才会出现「边距调节」入口（和 iOS 一致）
+
         // 上次「边距调节」存下来的手工微调（叠加在安全区之上；默认 0）
         int adjL = 0, adjR = 0;
         IniConfig::ReadInt("gdxy2.ini", "MobileUI", "LeftAdj",  &adjL);
@@ -22486,7 +22811,8 @@ int main(int argc,char* argv[])
         else
         {
             debugSkipLogin = false;
-            Log("[LOGIN] 存档里没有第 %d 个角色（库里共 %d 个）→ 走登录页创建角色\n",wantRoleOrdinal, (int)roles.size());
+            Log("[LOGIN] 存档里没有第 %d 个角色（库里共 %d 个）→ 走登录页创建角色\n",
+                wantRoleOrdinal, (int)roles.size());
         }
     }
     auto PlayLoginMusic = [&]() {
@@ -22632,11 +22958,15 @@ int main(int argc,char* argv[])
                     const Uint32 evMs   = segT1 - segT0;
                     const Uint32 restMs = segT2 - segT1;
                     if (sSegLog < 6 || evMs > 120 || restMs > 120)
-                        IOS_LOG("[seg] #%d 事件=%u ms 其余(轮询/更新/渲染)=%u ms\n",sSegLog, (unsigned)evMs, (unsigned)restMs);
+                        IOS_LOG("[seg] #%d 事件=%u ms 其余(轮询/更新/渲染)=%u ms\n",
+                                sSegLog, (unsigned)evMs, (unsigned)restMs);
                     sSegLog++;
                 }
             }
             {
+                // 登录页的帧率/卡顿观测：帧间隔一超 200ms 就打一行，
+                //   同时用"连续稳定出帧"来判断什么时候才敢撤掉原生遮罩——
+                //   只要还在卡，遮罩就继续盖着，宁可多盖一秒也别让人看黑屏。
                 static Uint32 sFirstTick = 0, sLastTick = 0;
                 static int sFrames = 0;
                 static bool sHidden = false;
@@ -22646,11 +22976,14 @@ int main(int argc,char* argv[])
                 sLastTick = now;
                 ++sFrames;
                 if (sFrames <= 4 || dt > 200)
-                    IOS_LOG("[frame] #%d t=%u dt=%u ms\n", sFrames, (unsigned)(now - sFirstTick),(unsigned)dt);
-                if (!sHidden && sFrames >= 6 && (now - sFirstTick) >= 700 && dt < 200)
+                    IOS_LOG("[frame] #%d t=%u dt=%u ms\n", sFrames, (unsigned)(now - sFirstTick),
+                            (unsigned)dt);
+                if (!sHidden && sFrames >= 6 &&
+                    (now - sFirstTick) >= 700 && dt < 200)
                 {
                     sHidden = true;
-                    IOS_LOG("[frame] 出帧稳定（%d 帧 / %u ms），撤掉启动遮罩\n",sFrames, (unsigned)(now - sFirstTick));
+                    IOS_LOG("[frame] 出帧稳定（%d 帧 / %u ms），撤掉启动遮罩\n",
+                            sFrames, (unsigned)(now - sFirstTick));
                     gdxy2_ios_splash_hide();
                 }
             }
@@ -22712,16 +23045,28 @@ int main(int argc,char* argv[])
 #endif
 
 #if defined(GDXY2_ANDROID)
+    // 安卓：main 返回只是 SDL_main 线程结束，Activity 和进程都还在 ——
+    //   现象就是「画面没了、能看到桌面，但进程没死」，再点桌面图标会复用这个已经跑完的
+    //   native 线程（起来就是残的：没声音、点按钮没反应）。
+    //   收尾（保险箱落盘 / 世界同步下线 / SDL_Quit）都做完了，这里直接结束进程，
+    //   保证下次点图标是干干净净的全新启动。
+    //
+    //   注意顺序：必须**先**让 Activity 自己 finish，再杀进程。
+    //   只 _exit 会让 ActivityManager 认为「前台 Activity 所在进程被杀」而立刻重启进程
+    //   （logcat: Start proc ... for pre-top-activity），表现就是点了退出游戏又自己冒出来。
     Log("[EXIT] 安卓：收尾完成，结束进程 pid=%d\n", (int)getpid());
 #if defined(GDXY2_ANDROID) && !defined(GDXY2_IOS)
     androidui::FinishActivity();
 #endif
     fflush(nullptr);
-    SDL_Delay(150);
+    SDL_Delay(150);        // 给 AMS 一点时间处理 finish 的 binder，再结束进程
     _exit(0);
 #endif
 
 #if defined(GDXY2_IOS)
+    // iOS：main() 只是 UIApplicationMain 里回调的 SDL_main，return 出去进程还活着
+    //   （表现就是"点退出游戏，游戏没结束，回桌面再点图标黑屏"）。这里主动退出，
+    //   顺便让 atexit 把 debug.txt 落盘。
     Log("[EXIT] iOS：收尾完成，主动结束进程 pid=%d\n", (int)getpid());
     fflush(nullptr);
     exit(0);

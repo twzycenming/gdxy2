@@ -176,9 +176,14 @@ static const NpcConfig kExtraNpcsBirth[] = {
 };
 
 // 长安(1001) 这一拨：5 个模拟玩家 + 神秘仙人（隐身/定时显形）
+// ★ 坐标口径（与角色信息栏 / 小地图 / lua 的「角色显示坐标」一致）：
+//   x / y / 目标 y 都是「格，y 从地图底边往上数」，显示坐标 (x, y) = (tileX, tileY)。
+//   进图建 NPC 时会统一按 mapTileH 翻成工程世界坐标（顶部起算：worldY = mapTileH - y），
+//   与固定 NPC 表（npc.lua 也是底边起算）同一套，不用再自己翻。
 static const NpcConfig kExtraNpcsChangan[] = {
     // Stealth(2)：平时隐身，定时显形走动一段
-    {11,   "神秘仙人",   150.0f,  75.0f, 1, 2, 0.0f, 160.0f, 40.0f},
+    //   显示坐标 (173,106)（长安 252 格高 → 工程世界顶部起算 y = 252 - 106 = 146）
+    {11,   "神秘仙人",   173.0f,  106.0f, 1, 2, 0.0f, 214.0f, 183.0f},
     {17, "李寻欢",     145.0f,  60.0f, 1, 3, 600.0f},
     {18, "蘑菇",        95.0f, 125.0f, 1, 3, 600.0f},
     {19, "小鬼",        20.0f,  45.0f, 1, 3, 600.0f},
@@ -213,23 +218,27 @@ std::vector<NpcInfo> CreateNpcsForMap(int mapId, int mapTileH)
         n.mapNpcMapId = mapId;
         npcs.push_back(std::move(n));
     }
+    if (mapTileH <= 0) mapTileH = 1;
+    // 附加 NPC 表的 x/y/目标 y 与角色显示坐标同口径（y 从底边起算），
+    // 进 Init 前统一翻成世界坐标（顶部起算），和上面固定 NPC 表的 mapTileH - ey 完全一致。
+    auto initExtra = [&](const NpcConfig& src) {
+        NpcConfig cfg = src;
+        cfg.tileY = (float)mapTileH - cfg.tileY;
+        if (cfg.destTileY > 0.0f) cfg.destTileY = (float)mapTileH - cfg.destTileY;
+        NpcInfo n;
+        n.Init(cfg);
+        n.wanderTimer = 1.0f + (rand() % 40) / 10.0f;
+        npcs.push_back(std::move(n));
+        Log("[EXTRA] 图%d 附加会走的NPC %s（type=%d）显示坐标(%.0f,%.0f) → 世界格(%.0f,%.0f)\n",
+            mapId, cfg.name, cfg.type, src.tileX, src.tileY, n.worldX, n.worldY);
+    };
     if (mapId == 1208) {   // 出生图额外挂上本工程那批会走的 NPC
-        for (const auto& cfg : kExtraNpcsBirth) {
-            NpcInfo n;
-            n.Init(cfg);
-            n.wanderTimer = 1.0f + (rand() % 40) / 10.0f;
-            npcs.push_back(std::move(n));
-            Log("[EXTRA] 图%d 附加会走的NPC %s（type=%d）\n", mapId, cfg.name, cfg.type);
-        }
+        for (const auto& cfg : kExtraNpcsBirth)
+            initExtra(cfg);
     }
     else if (mapId == 1001) {   // 长安：5 个模拟玩家 + 神秘仙人（落点交给 ScatterPlayers 随机）
-        for (const auto& cfg : kExtraNpcsChangan) {
-            NpcInfo n;
-            n.Init(cfg);
-            n.wanderTimer = 1.0f + (rand() % 40) / 10.0f;
-            npcs.push_back(std::move(n));
-            Log("[EXTRA] 图%d 附加会走的NPC %s（type=%d）\n", mapId, cfg.name, cfg.type);
-        }
+        for (const auto& cfg : kExtraNpcsChangan)
+            initExtra(cfg);
     }
     return npcs;
 }

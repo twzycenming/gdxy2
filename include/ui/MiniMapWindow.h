@@ -5,12 +5,16 @@
 //  · 底图：gires4/经典红木/窗口底图/小地图底图.tcp 九宫拉伸到 地图缩略图 +52/+64
 //  · 缩略图：smap/patch_2011/<地图号>.tcp
 //  · 地图区域 (26,32)，点击后按比例反算格坐标；当前地图走寻路，其它地图走跨图
+//    · 参照 lua 界面_小地图.lua 的「地图区域:左键弹起 / 显示」：
+//        同图点击 → 在窗口里画路径（每 10 个路点一个 4x4 红点）＋目的地（gires/scene/抵达.tcp 置中心(9,27)），
+//        主角移动时显示、停下隐藏；主角点 gires/scene/point.tca 实时跟随主角
 //  · 顶部 5 个多选框：全部/传送/普通/任务/商业
 // ============================================================================
 
 #include <SDL2/SDL.h>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "UIWindow.h"
@@ -41,6 +45,17 @@ public:
     void Update() override;
     void Render() override;
     bool HandleEvent(const SDL_Event& e) override;
+
+    // 主角实时位置（顶部起算的格子坐标）/ 是否在移动：main 每帧同步（开着时主角点跟着走、停步隐藏路径）
+    void UpdateHeroTile(float heroTileX, float heroTopTileY);
+    void SetMoving(bool moving);
+    // lua 地图区域:左键弹起 → 目的地与路径红点
+    //   dotWorldPx：沿「项目实际行走折线」（main 里 StartHeroMove 生成的 heroPath 拉直路点）
+    //              按弧长每 10 格(200px)采样出的红点位置（世界像素，顶部起算）
+    //   destWorldX/Y：实际目的地（世界像素，顶部起算）→ 抵达.tcp 标记位置
+    void SetPath(bool hasDest, const std::vector<std::pair<float,float>>& dotWorldPx,
+                 float destWorldX, float destWorldY);
+    int  MapId() const { return mapId_; }
 
     // 悬停坐标提示：由 main 在自绘鼠标指针之后调用，保证提示框在最上层（不被指针挡住）
     void RenderHoverTip();
@@ -90,8 +105,14 @@ private:
     Was bgFrame_;
     Was mapImage_;
     Was heroPoint_;
+    Was destIcon_;                       // gires/scene/抵达.tcp（目的地标记，lua 置中心(9,27)）
     Was stationIcon_;                    // gires3/button/驿站.tcp（分类=传送 的标记）
     std::vector<Anim::MiniMapNpcMark> npcMarks_;
+    // 路径显示（坐标都是地图区域内的本地像素，0..thumbW_/thumbH_）
+    std::vector<std::pair<float,float>> pathDots_;
+    bool  hasDest_ = false;
+    float destX_ = 0.0f, destY_ = 0.0f;
+    bool  moving_ = false;
 
     WasButton closeBtn_;
     MultiSelectButton filters_[5];

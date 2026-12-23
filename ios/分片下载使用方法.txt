@@ -1,0 +1,6 @@
+﻿本目录下安装shift键，然后选择在此次运行PowerShell终端运行
+.\_ghdl-分片下载.ps1
+
+指定某次构建、切 12 片：
+.\_ghdl-分片下载.ps1 -RunId 55 -Parts 12 -Dest D:\c++\gdxy2\ios\gb.zip
+

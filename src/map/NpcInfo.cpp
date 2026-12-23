@@ -39,6 +39,7 @@ NpcInfo::NpcInfo(NpcInfo&& o) noexcept
       stealthPhase(o.stealthPhase),
       stealthTimer(o.stealthTimer),
       lastTriggerMinute(o.lastTriggerMinute),
+      stealthForceShown(o.stealthForceShown),
       isTaskMon(o.isTaskMon),
       taskScript(std::move(o.taskScript)),
       ttl(o.ttl),
@@ -52,6 +53,10 @@ NpcInfo::NpcInfo(NpcInfo&& o) noexcept
       remoteWalking(o.remoteWalking),
       remoteMapId(o.remoteMapId),
       remoteTargetX(o.remoteTargetX), remoteTargetY(o.remoteTargetY),
+      remoteVX(o.remoteVX), remoteVY(o.remoteVY),
+      remoteLastTx(o.remoteLastTx), remoteLastTy(o.remoteLastTy), remoteLastMs(o.remoteLastMs),
+      remoteIsTeamLeader(o.remoteIsTeamLeader),
+      remoteTitle(std::move(o.remoteTitle)),
       remoteBattleId(o.remoteBattleId), remotePetShape(o.remotePetShape), remotePetName(o.remotePetName)
 {
     o.nameTexture = nullptr;
@@ -97,6 +102,7 @@ NpcInfo& NpcInfo::operator=(NpcInfo&& o) noexcept
     stealthPhase = o.stealthPhase;
     stealthTimer = o.stealthTimer;
     lastTriggerMinute = o.lastTriggerMinute;
+    stealthForceShown = o.stealthForceShown;
     isTaskMon = o.isTaskMon;
     taskScript = std::move(o.taskScript);
     ttl = o.ttl;
@@ -111,6 +117,11 @@ NpcInfo& NpcInfo::operator=(NpcInfo&& o) noexcept
     remoteMapId = o.remoteMapId;
     remoteTargetX = o.remoteTargetX;
     remoteTargetY = o.remoteTargetY;
+    remoteVX = o.remoteVX; remoteVY = o.remoteVY;
+    remoteLastTx = o.remoteLastTx; remoteLastTy = o.remoteLastTy;
+    remoteLastMs = o.remoteLastMs;
+    remoteIsTeamLeader = o.remoteIsTeamLeader;
+    remoteTitle = std::move(o.remoteTitle);
     remoteBattleId = o.remoteBattleId;
     remotePetShape = o.remotePetShape;
     remotePetName = o.remotePetName;

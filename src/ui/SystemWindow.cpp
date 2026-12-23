@@ -98,6 +98,7 @@ SystemWindow::~SystemWindow()
     fullscreenCheck_.reset();
     windowedCheck_.reset();
     closeBtn_.reset();
+    mobileBtn_.reset();          // 它只引用 quitWas_，不持有素材，必须在 quitWas_.Destroy() 之前放掉
     quitBtn_.reset();
     quitWas_.Destroy();
     panelWas_.Destroy();
@@ -143,6 +144,32 @@ bool SystemWindow::Init(SDL_Renderer* r, RoleInfo* role, int screenW, int screen
         quitBtn_->OnClick = [this]() {
             Log("[SYS] 退出游戏按钮 点击 → 保存存档后退出\n");
             if (onQuit_) onQuit_();      // RunGame 注入：RoleSaveData + running=false
+        };
+    }
+
+    // 移动端「边距调节」按钮：直接复用「退出游戏」那份素材和 WasButton 路径
+    //   旧写法是自己拿 quitWas_ 的帧做九宫拉伸到 118x26（边框 35），
+    //   跟退出按钮的「素材原尺寸 85x24、三帧常态/悬停/按下」不是一套观感（用户报的素材不一致）。
+    //   现在两个按钮同一 InitFromSprite + 同宽高，素材/大小/交互天然对齐。
+    mobileBtn_.reset();
+    if (quitWas_.GetWidth() > 0)
+    {
+        mobileBtn_ = std::make_unique<WasButton>();
+        if (!mobileBtn_->InitFromSprite(r, &quitWas_))
+            mobileBtn_.reset();
+    }
+    if (mobileBtn_)
+    {
+        TextStyle mt;
+        mt.size   = 15;
+        mt.bold   = true;
+        mt.align  = TextAlign::Center;
+        mt.shadow = false;
+        mt.color  = SDL_Color{ 187, 165, 75, 255 };   // 与退出按钮同一文字色
+        mobileBtn_->SetText("边距调节", mt);
+        mobileBtn_->OnClick = [this]() {
+            Log("[SYS] 边距调节按钮 点击 → 打开移动端边距调节界面\n");
+            if (onMobileLayout_) onMobileLayout_();
         };
     }
 
@@ -458,38 +485,28 @@ void SystemWindow::Layout()
 }
 
 // 移动端「边距调节」按钮：挪到原来「分辨率」那一行的最左边（该行在移动端已不显示三档勾选），
-//   左边缘与原来的"分辨率"标题同一位置；PC 端仍留在左列 y=312。
+//   左边缘与原来的"分辨率"标题同一位置。
+//   宽高不再写死 118x26，直接取「退出游戏」的 quitRect_.w/h（86x24），y 也取它的 y ——
+//   两个按钮因此同高、同一行、同一素材，不会再出现"边距调节比退出游戏胖一圈"的错位。
 void SystemWindow::LayoutMobile()
 {
-    if (ui::IsMobileUI())
-    {
-        mobileRect_.x = windowX + 26;
-        mobileRect_.y = windowY + 350;
-        mobileRect_.w = 118;
-        mobileRect_.h = 26;
-        return;
-    }
+    // 与「退出游戏」同一行、同高：宽度高度和 y 都直接取 quitRect_（PC 不画本按钮，坐标也保持一致）
+    mobileRect_.w = quitRect_.w;     // 86（素材 85x24，WasButton 按原尺寸画，命中用 86x24）
+    mobileRect_.h = quitRect_.h;     // 24
     mobileRect_.x = windowX + 26;
-    mobileRect_.y = windowY + 312;
-    mobileRect_.w = 118;
-    mobileRect_.h = 26;
+    mobileRect_.y = quitRect_.y;
+    if (mobileBtn_)
+        mobileBtn_->SetBounds(mobileRect_.x, mobileRect_.y, mobileRect_.w, mobileRect_.h);
 }
 
 void SystemWindow::LayoutQuit()
 {
-    // 与人物属性窗「技能查看」按钮同尺寸：86x24（素材 85x24）
-    if (ui::IsMobileUI())
-    {
-        // 移动端：仍在「分辨率」那一行的右边（原按钮区域 259..415 x 350..376 的中心）
-        quitRect_.x = windowX + 294;
-        quitRect_.y = windowY + 351;
-    }
-    else
-    {
-        // PC：移到「分辨率」那一行、缩小后的下拉框右侧，垂直与 26px 高的下拉框居中对齐
-        quitRect_.x = windowX + kResBoxX + kResBoxW + 14;
-        quitRect_.y = windowY + kResBoxY + (kResBoxH - 24) / 2;
-    }
+    // 三端（PC / Android / iOS）共用同一个退出按钮、同一组坐标：
+    //   PC 端原先贴在下拉框右侧（kResBoxX+kResBoxW+14 = 234），移动端是 294，两处不一致；
+    //   现统一按移动端口径 windowX+294 / windowY+351 摆放（PC 的「分辨率」下拉框占 92..220，
+    //   与 294..380 不重叠，仍留在同一行）。不要再按 IsMobileUI() 分支。
+    quitRect_.x = windowX + 294;
+    quitRect_.y = windowY + 351;
     quitRect_.w = 86;
     quitRect_.h = 24;
     if (quitBtn_)
@@ -766,34 +783,27 @@ void SystemWindow::Render()
     }
 
     // ---- 移动端「边距调节」按钮（只有注入回调 = 移动端才画）----
-    //   对齐「退出游戏」/ lua 创建红木中按钮：改用 gires4/经典红木/元件按钮/按钮.tcp
-    //   3 帧 = 常态(0) / 按下(1) / 悬停(2)，先拉伸到 85x26 再按 p1=p2=35 横向拉伸。
+    //   走和「退出游戏」完全相同的路径：同一份 gires4/经典红木/元件按钮/按钮.tcp（85x24 三帧）、
+    //   WasButton 按素材原尺寸绘制、同样 86x24 的矩形，所以素材和宽高必然一致。
     if (mobileRect_.w > 0 && onMobileLayout_)
     {
-        const int frame = mobileArmed_ ? 1 : (mobileHover_ ? 2 : 0);
-        const WasFrame* mf = quitWas_.GetFrame(frame);
-        if (!mf) mf = quitWas_.GetFrame(0);
-        if (mf && mf->tex)
+        if (mobileBtn_)
         {
-            UiDraw::StretchWidthHeight(r_, mf->tex, mf->width, mf->height,
-                                      mobileRect_.x, mobileRect_.y,
-                                      mobileRect_.w, mobileRect_.h, 35, 35);
+            mobileBtn_->Render();       // 文字由 SetText 画（15px 粗体 187,165,75 居中，同退出按钮）
         }
         else
         {
-            UiDraw::Fill(r_, mobileRect_.x, mobileRect_.y, mobileRect_.w, mobileRect_.h,
-                         mobileHover_ ? 96 : 58, mobileHover_ ? 44 : 26, mobileHover_ ? 22 : 15, 235);
-            UiDraw::Frame(r_, mobileRect_.x, mobileRect_.y, mobileRect_.w, mobileRect_.h,
-                          146, 124, 58);
+            // 素材缺失兜底：只保证位置可见（正常不会走到这里，退出按钮也是同一份素材）
+            UiDraw::Fill(r_, mobileRect_.x, mobileRect_.y, mobileRect_.w, mobileRect_.h, 58, 26, 15, 235);
+            UiDraw::Frame(r_, mobileRect_.x, mobileRect_.y, mobileRect_.w, mobileRect_.h, 146, 124, 58);
+            TextStyle mt;
+            mt.size   = 15;
+            mt.bold   = true;
+            mt.align  = TextAlign::Center;
+            mt.shadow = false;
+            mt.color  = SDL_Color{ 187, 165, 75, 255 };
+            TextRender::Get().DrawIn("边距调节", mobileRect_, mt);
         }
-
-        TextStyle mt;
-        mt.size   = 15;
-        mt.bold   = true;
-        mt.align  = TextAlign::Center;
-        mt.shadow = false;
-        mt.color  = SDL_Color{ 187, 165, 75, 255 };   // 红木中按钮文字色 (187,165,75)
-        TextRender::Get().DrawIn("边距调节", mobileRect_, mt);
     }
 }
 
@@ -837,31 +847,11 @@ bool SystemWindow::HandleEvent(const SDL_Event& e)
     }
 
     // ---- 移动端「边距调节」按钮（放在「窗口内空白左键吃掉」之前）----
-    if (mobileRect_.w > 0 && onMobileLayout_)
+    //   与「退出游戏」同一个 WasButton 控件：悬停/按下三帧、抬起才触发、命中矩形都由它自己维护，
+    //   不再单独写一套 mobileHover_/mobileArmed_ 状态机（那样两边观感和手感都会跑偏）。
+    if (mobileRect_.w > 0 && onMobileLayout_ && mobileBtn_)
     {
-        const bool inMob = mx >= mobileRect_.x && mx < mobileRect_.x + mobileRect_.w &&
-                           my >= mobileRect_.y && my < mobileRect_.y + mobileRect_.h;
-        if (e.type == SDL_MOUSEMOTION)
-        {
-            mobileHover_ = inMob;
-        }
-        else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT && inMob)
-        {
-            mobileArmed_ = true;
-            consumed = true;
-        }
-        else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT)
-        {
-            const bool fire = mobileArmed_ && inMob;
-            mobileArmed_ = false;
-            if (inMob) consumed = true;
-            if (fire)
-            {
-                Log("[SYS] 边距调节按钮 点击 → 打开移动端边距调节界面\n");
-                onMobileLayout_();
-                return true;
-            }
-        }
+        consumed |= mobileBtn_->HandleEventAt(e, mx, my);
     }
 
     // ---- 音量滑块 ----
