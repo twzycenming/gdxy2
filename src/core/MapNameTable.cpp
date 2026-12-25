@@ -32,6 +32,23 @@ int FindId(const std::string& name, const std::function<bool(int)>& exists)
     return 0;
 }
 
+std::vector<int> IdsOf(const std::string& name)
+{
+    std::vector<int> out;
+    if (name.empty()) return out;
+    for (int i = 0; i < kMapNameRowCount; ++i)
+    {
+        const MapNameEntry& r = kMapNameTable[i];
+        if (r.name == nullptr || name != r.name) continue;
+        const int id = (r.id >= 100000 && r.id < 110000) ? (r.id - 100000) : r.id;
+        bool dup = false;
+        for (size_t k = 0; k < out.size(); ++k)
+            if (out[k] == id) { dup = true; break; }
+        if (!dup) out.push_back(id);
+    }
+    return out;
+}
+
 std::string NameOf(int id)
 {
     for (int i = 0; i < kMapNameRowCount; ++i)

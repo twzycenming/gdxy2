@@ -54,9 +54,9 @@ public:
     // ── 调试显示复选框（面板底部，勾选后直接在地图上叠对应调试效果）──────
     //   障碍         : 红色障碍格（astar 障碍点）
     //   遮罩         : 地图遮罩的调试边框（复用原 g_showMaskDebug 接口，同 GDXY2_MASKBORDER）
-    //   地图特效调试 : 新格式地图装饰的白框 + 编号（原空格键，改成复选框）
-    //   动画边框     : NPC / 刷出的怪 / 角色 / 假人 当前动画帧的调试边框（复用 Was::SetDebugBox）
-    //   传送点边框   : 地图 Jump 踩点传送点动画的白色边框（GM 可选中后 WASD 调坐标，Alt+S 写回原 inc）
+    //   地图特效调试 : 新格式地图装饰的白框 + 编号；同时是编辑模式（GM 可左键点选、按住鼠标拖动，Alt+S 写回 scene_ani_*.bin）
+    //   动画边框     : NPC / 刷出的怪 / 角色 / 假人 当前动画帧的调试边框（GM 可点选后按住鼠标拖动，Alt+S 保存）
+    //   传送点边框   : 地图 Jump 踩点传送点动画的白色边框（GM 可选中后按住鼠标拖动调坐标，Alt+S 写回原 inc）
     //   神秘仙人     : 强制显示 1001 长安的隐身 NPC「神秘仙人」（取消则恢复定时隐身）
     //   面板关掉后勾选状态仍保持（成员不销毁）
     bool ShowObstacles()   const;
@@ -129,6 +129,7 @@ private:
     void DoPrepareSummonReincarn(); // 召唤兽转生就绪（0转 Lv100 亲密100000）
     void DoPrepareDivineBeast();    // 神兽飞升就绪（超级蝙蝠 Lv100 + 银子 600W）
     void DoGotoSelectedMap();       // 跳到下拉框选中的地图（落点=该图第一条装饰）
+    void DoExportWdfTcp();          // 把任意 WDF 的全部哈希资源导出为 .tcp
     void LayoutMapCombo();
     void DrawMapCombo();
     void Notify(const std::string& msg);
@@ -176,6 +177,8 @@ private:
 
     std::unique_ptr<TextBox> itemBox_;
     std::unique_ptr<TextBox> qtyBox_;
+    std::unique_ptr<TextBox> wdfBox_;          // WDF 完整路径
+    std::unique_ptr<MultiSelectButton> exportBtn_;  // 导出 TCP
 
     std::vector<std::string> statusLines_;
     std::string message_;

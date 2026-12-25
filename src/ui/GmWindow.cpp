@@ -9,9 +9,11 @@
 #include "core/ItemStore.hpp"
 #include "core/IniConfig.h"   // 记住上次选中的地图号（gdxy2.ini [GM] MapLastNew/MapLastOld）
 #include "core/MapUtil.hpp"   // MapPathById：跳图前先确认本地真有这张 .map
+#include "res/WdfManager.hpp" // 任意 WDF 全部哈希导出为 .tcp
 #include "utils.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -54,6 +56,8 @@ GmWindow::~GmWindow()
     healBtn_.reset();
     gearBtn_.reset();
     closeBtn_.reset();
+    exportBtn_.reset();
+    wdfBox_.reset();
     qtyBox_.reset();
     itemBox_.reset();
 }
@@ -163,6 +167,16 @@ bool GmWindow::Init(SDL_Renderer* r, RoleInfo* role, int screenW, int screenH)
         qtyBox_->SetText("1");
         qtyBox_->SetFocused(false);
 
+        // WDF 全部哈希导出：输入完整 WDF 路径，点击「导出TCP」写到同目录 <名>_tcp/
+        wdfBox_.reset(new TextBox(f, SDL_Color{ 255, 245, 210, 255 }, 346, 18));
+        wdfBox_->SetMaxLength(260);
+        wdfBox_->SetFocused(false);
+        wdfBox_->SetHintText("WDF 完整路径，如 D:\\游戏\\大话西游完整端\\Data\\smap.wdf");
+
+        exportBtn_.reset(new MultiSelectButton());
+        exportBtn_->Init(r, MultiSelectButton::Style::Button, btn, "导出TCP", "", 110, 26);
+        exportBtn_->OnClick = [this]() { DoExportWdfTcp(); };
+
         // ── 调试显示复选框（障碍 / 遮罩 / 地图特效调试 / 动画边框）──
         //   素材同系统设置窗多选框 ui/duoxuank.tcp（19x19 白框 + √，命中盒 30x28）。
         //   勾选状态直接由 main 渲染循环读取，所以关掉面板后地图上的调试效果仍保持。
@@ -232,6 +246,8 @@ void GmWindow::Layout()
 
     if (itemBox_) itemBox_->SetPosition(windowX + 110, windowY + 214);
     if (qtyBox_)  qtyBox_->SetPosition(windowX + 286, windowY + 214);
+    if (wdfBox_)  wdfBox_->SetPosition(windowX + 24, windowY + 498);
+    if (exportBtn_) exportBtn_->SetBounds(windowX + 390, windowY + 494, 110, 26);
 
     // 原人物属性窗底部 4 个按钮：底部一排
     if (savePointsBtn_) savePointsBtn_->SetBounds(windowX + 20,  windowY + 280, 118, 26);
@@ -458,6 +474,50 @@ void GmWindow::DoGotoSelectedMap()
     // 跳图全程不弹任何文字提示：装饰条数只写日志，左下聊天栏保持干净
     Log("[GM] 请求切图 -> %d（%d 条装饰；落点=该图第一条装饰）\n", id, cnt);
     Close();
+}
+
+void GmWindow::DoExportWdfTcp()
+{
+    if (!wdfBox_) return;
+    std::string path = wdfBox_->GetText();
+    // 去掉首尾空白和粘贴时常带的引号
+    auto isTrim = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '"' || c == '\''; };
+    size_t a = 0, b = path.size();
+    while (a < b && isTrim((unsigned char)path[a])) ++a;
+    while (b > a && isTrim((unsigned char)path[b - 1])) --b;
+    path = path.substr(a, b - a);
+    if (path.empty())
+    {
+        Notify("请先输入 WDF 文件的完整路径");
+        return;
+    }
+
+    // 输出目录：WDF 同目录下 <文件名>_tcp/
+    size_t slash = path.find_last_of("/\\");
+    std::string dir = (slash == std::string::npos) ? std::string(".") : path.substr(0, slash);
+    if (dir.empty()) dir = "/";
+    std::string file = (slash == std::string::npos) ? path : path.substr(slash + 1);
+    std::string stem = file;
+    if (stem.size() >= 4)
+    {
+        std::string ext = stem.substr(stem.size() - 4);
+        for (char& c : ext) c = (char)std::tolower((unsigned char)c);
+        if (ext == ".wdf") stem.resize(stem.size() - 4);
+    }
+    if (stem.empty()) stem = "wdf";
+    const std::string outDir = dir + "/" + stem + "_tcp";
+
+    std::string err;
+    int named = 0;
+    const int n = WdfManager::Instance().ExportAllHashesToTcp(path, outDir, &err, &named);
+    if (n < 0)
+    {
+        Notify("导出失败：" + (err.empty() ? std::string("未知错误") : err));
+        return;
+    }
+    std::string msg = "已导出 " + std::to_string(n) + " 个 TCP（真实文件名 " + std::to_string(named) + "）到 " + outDir;
+    if (!err.empty()) msg += "（" + err + "）";
+    Notify(msg);
 }
 
 void GmWindow::DebugOpenCombo()
@@ -830,6 +890,24 @@ void GmWindow::Render()
     if (itemBox_) itemBox_->Draw(r_, itemBox_->GetBounds().x, itemBox_->GetBounds().y);
     if (qtyBox_)  qtyBox_->Draw(r_, qtyBox_->GetBounds().x, qtyBox_->GetBounds().y);
 
+    // WDF 全部哈希导出区：标签 + 路径输入框 + 「导出TCP」
+    {
+        TextStyle lab;
+        lab.size = 12;
+        lab.color = SDL_Color{ 170, 160, 132, 255 };
+        TextRender::Get().Draw("WDF 导出TCP（填 WDF 完整路径）：", windowX + 20, windowY + 478, lab);
+    }
+    if (wdfBox_)
+    {
+        const int fx = windowX + 20, fy = windowY + 494, fw = 356, fh = 26;
+        const bool focus = wdfBox_->IsFocused();
+        UiDraw::Fill(r_, fx, fy, fw, fh, 16, 14, 10, 240);
+        UiDraw::Frame(r_, fx, fy, fw, fh, focus ? 235 : 150, focus ? 200 : 120, focus ? 120 : 70);
+        if (focus) UiDraw::Frame(r_, fx - 1, fy - 1, fw + 2, fh + 2, 255, 226, 140);
+        wdfBox_->Draw(r_, wdfBox_->GetBounds().x, wdfBox_->GetBounds().y);
+    }
+    if (exportBtn_) exportBtn_->Render();
+
     if (closeBtn_) closeBtn_->Render();
     if (gearBtn_)  gearBtn_->Render();
     if (healBtn_)  healBtn_->Render();
@@ -907,16 +985,39 @@ bool GmWindow::HandleEvent(const SDL_Event& e)
     {
         const bool inItem = itemBox_ && InRect(itemBox_->GetBounds(), mx, my);
         const bool inQty = qtyBox_ && InRect(qtyBox_->GetBounds(), mx, my);
+        const bool inWdf = wdfBox_ && InRect(wdfBox_->GetBounds(), mx, my);
         if (itemBox_) itemBox_->SetFocused(inItem);
         if (qtyBox_) qtyBox_->SetFocused(inQty);
+        if (wdfBox_) wdfBox_->SetFocused(inWdf);
+        if (inWdf && wdfBox_)
+        {
+            if (mapIdBox_) mapIdBox_->SetFocused(false);
+            combos_[0].open = combos_[1].open = false;
+        }
         if (inItem && itemBox_) return itemBox_->HandleEvent(e) || true;
         if (inQty && qtyBox_) return qtyBox_->HandleEvent(e) || true;
+        if (inWdf && wdfBox_) return wdfBox_->HandleEvent(e) || true;
     }
 
     if ((e.type == SDL_KEYDOWN || e.type == SDL_TEXTINPUT) && itemBox_ && itemBox_->IsFocused())
         return itemBox_->HandleEvent(e);
     if ((e.type == SDL_KEYDOWN || e.type == SDL_TEXTINPUT) && qtyBox_ && qtyBox_->IsFocused())
         return qtyBox_->HandleEvent(e);
+    if (wdfBox_ && wdfBox_->IsFocused() &&
+        (e.type == SDL_KEYDOWN || e.type == SDL_TEXTINPUT))
+    {
+        if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_RETURN)
+        {
+            DoExportWdfTcp();
+            return true;
+        }
+        if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)
+        {
+            wdfBox_->SetFocused(false);
+            return true;
+        }
+        return wdfBox_->HandleEvent(e);
+    }
 
     // ── 地图跳转：输入框 + 两个下拉框（新/旧）；滚轮翻页；共用一个「跳转」───
     if (e.type == SDL_MOUSEWHEEL)
@@ -999,6 +1100,7 @@ bool GmWindow::HandleEvent(const SDL_Event& e)
         if (inInput && mapIdBox_)
         {
             combos_[0].open = combos_[1].open = false;
+            if (wdfBox_) wdfBox_->SetFocused(false);
             mapIdBox_->SetFocused(true);
             return mapIdBox_->HandleEvent(e) || true;
         }
@@ -1037,6 +1139,7 @@ bool GmWindow::HandleEvent(const SDL_Event& e)
     if (summonReincBtn_) consumed |= summonReincBtn_->HandleEventAt(e, mx, my);
     if (divineBtn_)      consumed |= divineBtn_->HandleEventAt(e, mx, my);
     if (mapGotoBtn_)     consumed |= mapGotoBtn_->HandleEventAt(e, mx, my);
+    if (exportBtn_)      consumed |= exportBtn_->HandleEventAt(e, mx, my);
     if (obstacleCheck_)   consumed |= obstacleCheck_->HandleEventAt(e, mx, my);
     if (maskBorderCheck_) consumed |= maskBorderCheck_->HandleEventAt(e, mx, my);
     if (mapFxCheck_)      consumed |= mapFxCheck_->HandleEventAt(e, mx, my);

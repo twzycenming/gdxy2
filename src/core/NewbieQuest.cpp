@@ -5,17 +5,22 @@
 
 #include "core/DatabaseInit.hpp"     // RoleInfo / U()
 #include "core/ItemStore.hpp"
+#include "core/MapNameTable.hpp"
+#include "core/MapUtil.hpp"
 #include "core/QuestStore.hpp"
 #include "core/RoleGrowth.hpp"
 #include "core/SkillStore.hpp"
 #include "core/SummonStore.hpp"
 #include "core/TitleStore.hpp"
+#include "res/AnimFactory.h"
 #include "utils.hpp"
 
 #include "NewbieSkillTable.inc"   // tools/gen_newbie_skills.py 从 lua _一法 生成
 
 #include <cstdio>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace
 {
@@ -43,49 +48,232 @@ const char* kAlias[] = {
     /* 17 */ "钟馗的考验"
 };
 
-// lua _追踪描述（1..17；14/17 步带计数，lua 原文是 string.format("%s")，C 里数值必须用 %d）
-const char* kTrack[] = {
-    /* 1 */ "  前往#G东海渔村(45,158)#W找#u#Y#m({东海渔村,45,158})御武盟盟主#m#u#W聊聊吧！",
-    /* 2 */ "  前往#G东海渔村(21,147)#W找#u#Y#m({东海渔村,21,147})宠物领养员#m#u#W聊聊吧！",
-    /* 3 */ "  前往#G东海渔村(120,98)#W找#u#Y#m({东海渔村,120,98})法术指导员#m#u#W聊聊吧！",
-    /* 4 */ "  前往#G东海渔村(106,71)#W找#u#Y#m({东海渔村,106,71})江湖郎中#m#u#W聊聊吧！",
-    /* 5 */ "  前往#G东海渔村(22,78)#W找#u#Y#m({草药店,22,78})药店老板#m#u#W聊聊吧！",
-    /* 6 */ "  前往#G东海渔村(113,42)#W找#u#Y#m({东海渔村,113,42})渔村村长#m#u#W聊聊吧！",
-    /* 7 */ "  前往#G东海渔村(180,16)#W找#u#Y#m({东海渔村,180,16})渔夫#m#u#W了解如何去往长安！#r#Y任务提醒:#r#W先将等级提升至#R10#W级，帮助#Y渔村村长#W完成任务或者前往#Y珊瑚海岛#W杀敌，可快速提升等级！",
-    /* 8 */ "  快去旁边#G长安城(304,70)云来酒店#W找#u#Y#m({云来酒店,304,70})酒店老板#m#u#W谈谈！",
-    /* 9 */ "  去#G长安城(160,68)回春堂#W找#u#Y#m({回春堂,160,68})药店老板#m#u#W交谈，就在全面不远！",
-    /* 10 */ "  去#G长安城(124,94)打铁铺#W找#u#Y#m({冯记铁铺,124,94})冯铁匠#m#u#W交谈！",
-    /* 11 */ "  去#G长安城(132,129)服装店#W找#u#Y#m({长安布庄,132,129})服装店老板#m#u#W看看吧！",
-    /* 12 */ "  去#G长安城(86,150)杂货店#W找#u#Y#m({长安杂货店,86,150})杂货店老板#m#u#W看看吧！",
-    /* 13 */ "  去#G长安城(422,232)#W找#u#Y#m({长安,422,232})一品侍卫#m#u#W聊聊吧！",
-    /* 14 */ "  从#G长安城(109,212)#W前往#u#Y#m({大雁塔一层,109,212})大雁塔一层#m#u#W杀敌#R%d#W/#G5#W场！",
-    /* 15 */ "  前往#G大雁塔一层(114,69)#W击杀#u#Y#m({大雁塔一层,114,69})索命鬼#m#u#R(挑战难度建议组队)！",
-    /* 16 */ "  前往#G地府(30,58)#W找#u#Y#m({地府,30,58})钟馗#m#u#W谈一谈",
-    /* 17 */ "  接受钟馗的考验[钟馗抓鬼%d/10次]#r#R(该任务有一定难度，请组队带上小伙伴共同完成。)"
+// 每一步要去的 NPC（或地图入口）。坐标不再写死：
+//   1) 先在 NPC 表（NpcMapData，含 GM 坐标覆盖）里按 NPC 名称找真实位置；
+//   2) 只有出现同名 NPC 时，才先用 fallbackMap（原写死链接里的地图名）筛出目标图，
+//      筛不唯一/找不到时才回退到 fallbackX/Y；
+//   3) 第 14 步链接指向「大雁塔一层」地图本身，用该图入口处的引路小妖定位落点。
+//   fallbackMap/X/Y 只是同名歧义时的兜底，不再作为正常寻路坐标。
+struct StepTargetSpec
+{
+    const char* npcName;        // nullptr = 本步无链接
+    const char* fallbackMap;
+    int         fallbackX;
+    int         fallbackY;
 };
 
-// lua _说明（详情，与追踪同构，首句换成「任务目的」）
-const char* kDetail[] = {
-    /* 1 */ "#Y任务目的:#r#W前往#G东海渔村(45,158)#W找#u#Y#m({东海渔村,45,158})御武盟盟主#m#u#W聊聊吧！",
-    /* 2 */ "#Y任务目的:#r#W前往#G东海渔村(21,147)#W找#u#Y#m({东海渔村,21,147})宠物领养员#m#u#W聊聊吧！",
-    /* 3 */ "#Y任务目的:#r#W前往#G东海渔村(120,98)#W找#u#Y#m({东海渔村,120,98})法术指导员#m#u#W聊聊吧！",
-    /* 4 */ "#Y任务目的:#r#W前往#G东海渔村(106,71)#W找#u#Y#m({东海渔村,106,71})江湖郎中#m#u#W聊聊吧！",
-    /* 5 */ "#Y任务目的:#r#W前往#G东海渔村(22,78)#W找#u#Y#m({草药店,22,78})药店老板#m#u#W聊聊吧！",
-    /* 6 */ "#Y任务目的:#r#W前往#G东海渔村(113,42)#W找#u#Y#m({东海渔村,113,42})渔村村长#m#u#W聊聊吧！",
-    /* 7 */ "#Y任务目的:#r#W前往#G东海渔村(180,16)#W找#u#Y#m({东海渔村,180,16})渔夫#m#u#W了解如何去往长安！#r#Y任务提醒:#r#W先将等级提升至#R10#W级，帮助#Y渔村村长#W完成任务或者前往#Y珊瑚海岛#W杀敌，可快速提升等级！",
-    /* 8 */ "#Y任务目的:#r#W快去旁边#G长安城(304,70)云来酒店#W找#u#Y#m({云来酒店,304,70})酒店老板#m#u#W谈谈！",
-    /* 9 */ "#Y任务目的:#r#W去#G长安城(160,68)回春堂#W找#u#Y#m({回春堂,160,68})药店老板#m#u#W交谈，就在全面不远！",
-    /* 10 */ "#Y任务目的:#r#W去#G长安城(124,94)打铁铺#W找#u#Y#m({冯记铁铺,124,94})冯铁匠#m#u#W交谈！",
-    /* 11 */ "#Y任务目的:#r#W去#G长安城(132,129)服装店#W找#u#Y#m({长安布庄,132,129})服装店老板#m#u#W看看吧！",
-    /* 12 */ "#Y任务目的:#r#W去#G长安城(86,150)杂货店#W找#u#Y#m({长安杂货店,86,150})杂货店老板#m#u#W看看吧！",
-    /* 13 */ "#Y任务目的:#r#W去#G长安城(422,232)#W找#u#Y#m({长安,422,232})一品侍卫#m#u#W聊聊吧！",
-    /* 14 */ "#Y任务目的:#r#W从#G长安城(109,212)#W前往#u#Y#m({大雁塔一层,109,212})大雁塔一层#m#u#W杀敌#R%d#W/#G5#W场！",
-    /* 15 */ "#Y任务目的:#r#W前往#G大雁塔一层(114,69)#W击杀#u#Y#m({大雁塔一层,114,69})索命鬼#m#u#R(挑战难度建议组队)！",
-    /* 16 */ "#Y任务目的:#r#W前往#G地府(30,58)#W找#u#Y#m({地府,30,58})钟馗#m#u#W谈一谈",
-    /* 17 */ "#Y任务目的:#r#W接受钟馗的考验[钟馗抓鬼%d/10次]#r#R(该任务有一定难度，请组队带上小伙伴共同完成。)"
+struct StepGuide
+{
+    const char*          track;      // 追踪文本模板：@MAP@/@LINK@/@X@/@Y@ + 可选 %d 计数
+    const char*          detail;     // 详情文本模板
+    StepTargetSpec       target;
+};
+
+// lua _追踪描述/_说明（1..17；14/17 步带计数）
+const StepGuide kGuides[] = {
+    /* 1 */ {
+        "  前往#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})御武盟盟主#m#u#W聊聊吧！",
+        "#Y任务目的:#r#W前往#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})御武盟盟主#m#u#W聊聊吧！",
+        {"御武盟盟主", "东海渔村", 45, 158}
+    },
+    /* 2 */ {
+        "  前往#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})宠物领养员#m#u#W聊聊吧！",
+        "#Y任务目的:#r#W前往#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})宠物领养员#m#u#W聊聊吧！",
+        {"宠物领养员", "东海渔村", 21, 147}
+    },
+    /* 3 */ {
+        "  前往#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})法术指导员#m#u#W聊聊吧！",
+        "#Y任务目的:#r#W前往#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})法术指导员#m#u#W聊聊吧！",
+        {"法术指导员", "东海渔村", 120, 98}
+    },
+    /* 4 */ {
+        "  前往#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})江湖郎中#m#u#W聊聊吧！",
+        "#Y任务目的:#r#W前往#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})江湖郎中#m#u#W聊聊吧！",
+        {"江湖郎中", "东海渔村", 106, 71}
+    },
+    /* 5 */ {
+        "  前往#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})药店老板#m#u#W聊聊吧！",
+        "#Y任务目的:#r#W前往#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})药店老板#m#u#W聊聊吧！",
+        {"药店老板", "草药店", 22, 78}
+    },
+    /* 6 */ {
+        "  前往#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})渔村村长#m#u#W聊聊吧！",
+        "#Y任务目的:#r#W前往#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})渔村村长#m#u#W聊聊吧！",
+        {"渔村村长", "东海渔村", 113, 42}
+    },
+    /* 7 */ {
+        "  前往#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})渔夫#m#u#W了解如何去往长安！#r#Y任务提醒:#r#W先将等级提升至#R10#W级，帮助#Y渔村村长#W完成任务或者前往#Y珊瑚海岛#W杀敌，可快速提升等级！",
+        "#Y任务目的:#r#W前往#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})渔夫#m#u#W了解如何去往长安！#r#Y任务提醒:#r#W先将等级提升至#R10#W级，帮助#Y渔村村长#W完成任务或者前往#Y珊瑚海岛#W杀敌，可快速提升等级！",
+        {"渔夫", "东海渔村", 180, 16}
+    },
+    /* 8 */ {
+        "  快去旁边#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})酒店老板#m#u#W谈谈！",
+        "#Y任务目的:#r#W快去旁边#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})酒店老板#m#u#W谈谈！",
+        {"酒店老板", "云来酒店", 304, 70}
+    },
+    /* 9 */ {
+        "  去#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})药店老板#m#u#W交谈，就在全面不远！",
+        "#Y任务目的:#r#W去#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})药店老板#m#u#W交谈，就在全面不远！",
+        {"药店老板", "回春堂", 160, 68}
+    },
+    /* 10 */ {
+        "  去#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})冯铁匠#m#u#W交谈！",
+        "#Y任务目的:#r#W去#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})冯铁匠#m#u#W交谈！",
+        {"冯铁匠", "冯记铁铺", 124, 94}
+    },
+    /* 11 */ {
+        "  去#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})服装店老板#m#u#W看看吧！",
+        "#Y任务目的:#r#W去#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})服装店老板#m#u#W看看吧！",
+        {"服装店老板", "长安布庄", 132, 129}
+    },
+    /* 12 */ {
+        "  去#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})杂货店老板#m#u#W看看吧！",
+        "#Y任务目的:#r#W去#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})杂货店老板#m#u#W看看吧！",
+        {"杂货店老板", "长安杂货店", 86, 150}
+    },
+    /* 13 */ {
+        "  去#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})一品侍卫#m#u#W聊聊吧！",
+        "#Y任务目的:#r#W去#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})一品侍卫#m#u#W聊聊吧！",
+        {"一品侍卫", "长安", 422, 232}
+    },
+    /* 14 */ {
+        "  从#G长安城#W前往#u#Y#m({@LINK@,@X@,@Y@})大雁塔一层(@X@,@Y@)#m#u#W杀敌#R%d#W/#G5#W场！",
+        "#Y任务目的:#r#W从#G长安城#W前往#u#Y#m({@LINK@,@X@,@Y@})大雁塔一层(@X@,@Y@)#m#u#W杀敌#R%d#W/#G5#W场！",
+        {"引路小妖", "大雁塔一层", 109, 212}
+    },
+    /* 15 */ {
+        "  前往#G@MAP@(@X@,@Y@)#W击杀#u#Y#m({@LINK@,@X@,@Y@})索命鬼#m#u#R(挑战难度建议组队)！",
+        "#Y任务目的:#r#W前往#G@MAP@(@X@,@Y@)#W击杀#u#Y#m({@LINK@,@X@,@Y@})索命鬼#m#u#R(挑战难度建议组队)！",
+        {"索命鬼", "大雁塔一层", 114, 69}
+    },
+    /* 16 */ {
+        "  前往#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})钟馗#m#u#W谈一谈",
+        "#Y任务目的:#r#W前往#G@MAP@(@X@,@Y@)#W找#u#Y#m({@LINK@,@X@,@Y@})钟馗#m#u#W谈一谈",
+        {"钟馗", "地府", 30, 58}
+    },
+    /* 17 */ {
+        "  接受钟馗的考验[钟馗抓鬼%d/10次]#r#R(该任务有一定难度，请组队带上小伙伴共同完成。)",
+        "#Y任务目的:#r#W接受钟馗的考验[钟馗抓鬼%d/10次]#r#R(该任务有一定难度，请组队带上小伙伴共同完成。)",
+        {nullptr, nullptr, 0, 0}
+    }
 };
 
 const int kStepCount = 17;
+
+struct NpcEntryLite
+{
+    int mapId = 0;
+    int x = 0;
+    int y = 0;
+};
+
+// NPC 名称 → 全部同名候选（AnimFactory::AllNpcEntries 已经套用了 assets/data/npc_pos.ini 的 GM 覆盖坐标）
+const std::unordered_map<std::string, std::vector<NpcEntryLite>>& NewbieNpcIndex()
+{
+    static const std::unordered_map<std::string, std::vector<NpcEntryLite>> idx = []()
+    {
+        std::unordered_map<std::string, std::vector<NpcEntryLite>> m;
+        const std::vector<Anim::NpcTableRow> rows = Anim::AllNpcEntries();
+        for (size_t i = 0; i < rows.size(); ++i)
+        {
+            if (rows[i].name.empty()) continue;
+            m[rows[i].name].push_back({rows[i].mapId, rows[i].x, rows[i].y});
+        }
+        return m;
+    }();
+    return idx;
+}
+
+struct ResolvedStepLoc
+{
+    std::string mapName;   // 显示用地图名
+    std::string linkKey;   // #m 首段：同名多图时用图号，避免链接解析认错图
+    int         x = 0;
+    int         y = 0;
+};
+
+bool MapNameHasMultipleFiles(const std::string& name)
+{
+    const std::vector<int> ids = MapNameTable::IdsOf(name);
+    int existing = 0;
+    for (size_t i = 0; i < ids.size(); ++i)
+        if (!MapPathById(ids[i]).empty() && ++existing > 1) return true;
+    return false;
+}
+
+ResolvedStepLoc ResolveStepLoc(const StepTargetSpec& spec)
+{
+    if (spec.npcName && *spec.npcName)
+    {
+        const auto& idx = NewbieNpcIndex();
+        auto it = idx.find(spec.npcName);
+        if (it != idx.end())
+        {
+            const NpcEntryLite* pick = nullptr;
+            if (it->second.size() == 1)
+            {
+                pick = &it->second[0];
+            }
+            else
+            {
+                // 同名 NPC：优先用写死链接里的地图名筛出唯一一只；筛不唯一就回退写死坐标
+                for (size_t i = 0; i < it->second.size(); ++i)
+                {
+                    if (MapNameTable::NameOf(it->second[i].mapId) != spec.fallbackMap) continue;
+                    if (pick) { pick = nullptr; break; }   // 同名同图多只也不猜
+                    pick = &it->second[i];
+                }
+            }
+            if (pick)
+            {
+                ResolvedStepLoc r;
+                r.mapName = MapNameTable::NameOf(pick->mapId);
+                if (r.mapName.empty()) r.mapName = spec.fallbackMap;
+                r.x = pick->x;
+                r.y = pick->y;
+                // 同名多图（东海渔村/地府/云来酒店…）链接首段改用图号，寻路一定落到这只 NPC 所在的图
+                r.linkKey = MapNameHasMultipleFiles(r.mapName) ? std::to_string(pick->mapId) : r.mapName;
+                return r;
+            }
+        }
+    }
+    // 名字查不到，或同名多候选且无法用地图名区分：才回到写死坐标兜底
+    ResolvedStepLoc r;
+    r.mapName = spec.fallbackMap ? spec.fallbackMap : "";
+    r.linkKey = r.mapName;
+    r.x = spec.fallbackX;
+    r.y = spec.fallbackY;
+    return r;
+}
+
+void ReplaceAllText(std::string& s, const std::string& from, const std::string& to)
+{
+    if (from.empty()) return;
+    std::size_t pos = 0;
+    while ((pos = s.find(from, pos)) != std::string::npos)
+    {
+        s.replace(pos, from.size(), to);
+        pos += to.size();
+    }
+}
+
+std::string BuildGuideText(const char* tpl, const StepTargetSpec& spec, int step, int count)
+{
+    const ResolvedStepLoc loc = ResolveStepLoc(spec);
+    std::string s = tpl ? tpl : "";
+    ReplaceAllText(s, "@MAP@",  loc.mapName);
+    ReplaceAllText(s, "@LINK@", loc.linkKey);
+    ReplaceAllText(s, "@X@",    std::to_string(loc.x));
+    ReplaceAllText(s, "@Y@",    std::to_string(loc.y));
+
+    if (step == 14 || step == 17)
+    {
+        char buf[2048];
+        std::snprintf(buf, sizeof(buf), s.c_str(), count);
+        return ToUtf8Auto(buf);
+    }
+    return ToUtf8Auto(s.c_str());
+}
 
 struct QuestData
 {
@@ -441,15 +629,9 @@ std::string TrackText(long long roleId)
     if (!d.valid || d.progress < 1) return "";
     if (d.progress > kStepCount) return "#G【新手剧情】已经全部完成。";
 
-    const char* t = kTrack[d.progress - 1];
-    char buf[1024];
-    if (d.progress == 14)
-        std::snprintf(buf, sizeof(buf), t, d.dayan);
-    else if (d.progress == 17)
-        std::snprintf(buf, sizeof(buf), t, d.ghost);
-    else
-        std::snprintf(buf, sizeof(buf), "%s", t);
-    return ToUtf8Auto(buf);
+    const StepGuide& g = kGuides[d.progress - 1];
+    const int cnt = (d.progress == 14) ? d.dayan : (d.progress == 17 ? d.ghost : 0);
+    return BuildGuideText(g.track, g.target, d.progress, cnt);
 }
 
 // 任务窗详情直接给 RichText 富文本（支持 #m(...) 超链接段、#u 下划线、#r 换行），
@@ -460,15 +642,9 @@ std::string DetailText(long long roleId)
     if (!d.valid || d.progress < 1) return "";
     if (d.progress > kStepCount) return "#G【新手剧情】已经全部完成。";
 
-    const char* t = kDetail[d.progress - 1];
-    char buf[1024];
-    if (d.progress == 14)
-        std::snprintf(buf, sizeof(buf), t, d.dayan);
-    else if (d.progress == 17)
-        std::snprintf(buf, sizeof(buf), t, d.ghost);
-    else
-        std::snprintf(buf, sizeof(buf), "%s", t);
-    return ToUtf8Auto(buf);
+    const StepGuide& g = kGuides[d.progress - 1];
+    const int cnt = (d.progress == 14) ? d.dayan : (d.progress == 17 ? d.ghost : 0);
+    return BuildGuideText(g.detail, g.target, d.progress, cnt);
 }
 
 // lua 任务:任务上线(玩家)：首次上线 → 打开对话 + 添加任务经验(400,"新手剧情")

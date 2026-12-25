@@ -231,6 +231,11 @@ void Layer::Clear()
         if (kv.second.tex) SDL_DestroyTexture(kv.second.tex);
     atlases_.clear();
     insts_.clear();
+    sel_ = -1;
+    calib_ = false;
+    hits_.clear();
+    origX_.clear();
+    origY_.clear();
     missing_ = 0;
     pending_ = 0;
     filtered_ = 0;
@@ -416,6 +421,7 @@ bool Layer::Load(SDL_Renderer* renderer, int mapId)
         in.path = real;
         in.logic = path;
         in.no = myNo;
+        in.rec = (int)i;      // 所在 bin 记录下标（Alt+S 落表按它回写）
         // 相位默认 0：一片瀑布是由几十条 28px 竖条拼起来的，各条必须同相才像"水在流"；
         // 给每条随机相位会让整片水像噪点一样闪（用户反馈的"所有特效都在闪、像缺帧"）。
         // GDXY2_SCENEANI_PHASE=1 才按坐标哈希错开（原版 randomframe 字段还没解出来）。
@@ -488,7 +494,7 @@ bool Layer::Load(SDL_Renderer* renderer, int mapId)
         origX_[i] = insts_[i].hasBase ? insts_[i].baseX : insts_[i].x;
         origY_[i] = insts_[i].hasBase ? insts_[i].baseY : insts_[i].y;
     }
-    sel_ = 0;
+    sel_ = -1;
 
     mapId_ = mapId;
     // 对齐口径 / 调试标记（每次进图重读，方便不重编就切模式）
@@ -870,47 +876,48 @@ bool CalibVisible(const Instance& in, const char* only, int mapW, int mapH)
 }
 }
 
-void Layer::ToggleCalib()
+void Layer::SetCalib(bool on)
 {
-    calib_ = !calib_;
-    if (calib_)
+    if (calib_ == on) return;
+    calib_ = on;
+    if (!on)
     {
-        // 默认选中"屏幕上看得见、且离屏幕中心最近"的那条实例：
-        // 一开就能看到品红框，不至于改了别的、看着像没反应
-        const char* only = getenv("GDXY2_SCENEANI_ONLY");
-        const int cx = lastViewX_ + scrW_ / 2;
-        const int cy = lastViewY_ + scrH_ / 2;
-        bool keep = (sel_ >= 0 && sel_ < (int)insts_.size() &&
-                     CalibVisible(insts_[sel_], only, mapW_, mapH_));
-        if (keep)   // 原来选的那条还在屏幕里就保留，避免每次开都跳走
-        {
-            const int sx = insts_[sel_].x - lastViewX_;
-            const int sy = insts_[sel_].y - lastViewY_;
-            keep = (sx >= -64 && sx <= scrW_ + 64 && sy >= -64 && sy <= scrH_ + 64);
-        }
-        if (!keep)
-        {
-            sel_ = -1;
-            long best = -1;
-            for (size_t i = 0; i < insts_.size(); ++i)
-            {
-                if (!CalibVisible(insts_[i], only, mapW_, mapH_)) continue;
-                const int sx = insts_[i].x - lastViewX_;
-                const int sy = insts_[i].y - lastViewY_;
-                if (sx < -64 || sx > scrW_ + 64 || sy < -64 || sy > scrH_ + 64) continue;
-                const long dx = insts_[i].x - cx, dy = insts_[i].y - cy;
-                const long d = dx * dx + dy * dy;
-                if (best < 0 || d < best) { best = d; sel_ = (int)i; }
-            }
-        }
-        if (sel_ >= 0)
-            Log("[SCENEANI-CAL] 微调模式 ON  选中 no=%d y=%d x=%d %s  (F1 关; 左键点选; 方向键 ±1; Shift+方向键 ±10; \\ 落表)\n",
-                insts_[sel_].no, insts_[sel_].y, insts_[sel_].x, insts_[sel_].logic.c_str());
-        else
-            Log("[SCENEANI-CAL] 微调模式 ON  但没有可见实例（检查 GDXY2_SCENEANI_ONLY）\n");
+        Log("[SCENEANI-CAL] 地图特效编辑 OFF\n");
+        return;
     }
+    // 开启时默认选中「屏幕上看得见、且离屏幕中心最近」的那条实例：
+    // 一开就能看到品红框；之后由鼠标左键点选切换、按住拖动
+    const char* only = getenv("GDXY2_SCENEANI_ONLY");
+    const int cx = lastViewX_ + scrW_ / 2;
+    const int cy = lastViewY_ + scrH_ / 2;
+    bool keep = (sel_ >= 0 && sel_ < (int)insts_.size() &&
+                 CalibVisible(insts_[sel_], only, mapW_, mapH_));
+    if (keep)
+    {
+        const int sx = insts_[sel_].x - lastViewX_;
+        const int sy = insts_[sel_].y - lastViewY_;
+        keep = (sx >= -64 && sx <= scrW_ + 64 && sy >= -64 && sy <= scrH_ + 64);
+    }
+    if (!keep)
+    {
+        sel_ = -1;
+        long best = -1;
+        for (size_t i = 0; i < insts_.size(); ++i)
+        {
+            if (!CalibVisible(insts_[i], only, mapW_, mapH_)) continue;
+            const int sx = insts_[i].x - lastViewX_;
+            const int sy = insts_[i].y - lastViewY_;
+            if (sx < -64 || sx > scrW_ + 64 || sy < -64 || sy > scrH_ + 64) continue;
+            const long dx = insts_[i].x - cx, dy = insts_[i].y - cy;
+            const long d = dx * dx + dy * dy;
+            if (best < 0 || d < best) { best = d; sel_ = (int)i; }
+        }
+    }
+    if (sel_ >= 0)
+        Log("[SCENEANI-CAL] 地图特效编辑 ON  选中 no=%d x=%d y=%d %s（左键点选/按住拖动；右键取消；Alt+S 保存到配置表）\n",
+            insts_[sel_].no, insts_[sel_].x, insts_[sel_].y, insts_[sel_].logic.c_str());
     else
-        Log("[SCENEANI-CAL] 微调模式 OFF\n");
+        Log("[SCENEANI-CAL] 地图特效编辑 ON  当前屏幕没有可编辑实例（检查是否有装饰表 / GDXY2_SCENEANI_ONLY）\n");
 }
 
 bool Layer::PickAt(int sx, int sy)
@@ -930,9 +937,6 @@ bool Layer::PickAt(int sx, int sy)
         return false;
     }
     sel_ = best;
-    calib_ = true;
-    Log("[SCENEANI-CAL] 鼠标选中 no=%d y=%d x=%d %s\n",
-        insts_[sel_].no, insts_[sel_].y, insts_[sel_].x, insts_[sel_].logic.c_str());
     return true;
 }
 
@@ -948,67 +952,89 @@ std::string Layer::SelStatus() const
     return buf;
 }
 
-void Layer::SelectDelta(int d)
+void Layer::MoveSelectedTo(int x, int y)
 {
-    if (insts_.empty()) return;
-    const char* only = getenv("GDXY2_SCENEANI_ONLY");
-    const int n = (int)insts_.size();
-    int i = (sel_ < 0 || sel_ >= n) ? (d > 0 ? -1 : 0) : sel_;
-    for (int step = 0; step < n; ++step)
-    {
-        i = (i + (d > 0 ? 1 : -1) + n) % n;
-        if (CalibVisible(insts_[i], only, mapW_, mapH_))
-        {
-            sel_ = i;
-            Log("[SCENEANI-CAL] 选中 no=%d y=%d x=%d %s\n",
-                insts_[i].no, insts_[i].y, insts_[i].x, insts_[i].logic.c_str());
-            return;
-        }
-    }
+    if (sel_ < 0 || sel_ >= (int)insts_.size()) return;
+    insts_[sel_].x = x;
+    insts_[sel_].y = y;
 }
 
-void Layer::Nudge(int dx, int dy)
+// Alt+S 落表：把选中实例的 (x, y) 写回它来源的 scene_ani_*.bin 配置表原文件（只改那条记录的 8 字节坐标）。
+//   · 用 Instance::rec（Load 时记下的 bin 记录下标）定位，并校验地图号 + 资源名与载入时一致；
+//   · 先写 <文件>.tmp 再替换，写失败不动原文件；
+//   · 写成功后本会话的基线同步成新值（后续 dx/dy 从新值重新累计）。
+bool Layer::SaveCalib(std::string* err)
 {
-    if (!calib_ || sel_ < 0 || sel_ >= (int)insts_.size()) return;
+    if (sel_ < 0 || sel_ >= (int)insts_.size()) { if (err) *err = "没有选中装饰特效"; return false; }
     Instance& in = insts_[sel_];
-    in.x += dx;
-    in.y += dy;
-    // 原始坐标（表里的值）与累计偏移一起打出来，方便最后直接改表
-    const int ox = (sel_ < (int)origX_.size()) ? origX_[sel_] : in.x - dx;
-    const int oy = (sel_ < (int)origY_.size()) ? origY_[sel_] : in.y - dy;
-    Log("[SCENEANI-CAL] no=%d %s  原(%d,%d) 现(%d,%d) 累计偏移 dx=%+d dy=%+d  格(%.1f,%.1f)\n",
-        in.no, in.logic.c_str(), ox, oy, in.x, in.y, in.x - ox, in.y - oy,
-        in.x / 20.0, 165.0 - in.y / 20.0);
-    // 每调一次都追加一行，用户不用按 \ 也能把过程留档（发行版不落盘）
-#ifndef GDXY2_RELEASE
-    if (FILE* fp = fopen("scene_ani_cal.log", "a"))
-    {
-        fprintf(fp, "no=%d,%s,原(%d,%d),现(%d,%d),dx=%+d,dy=%+d,格(%.1f,%.1f)\n",
-                in.no, in.logic.c_str(), ox, oy, in.x, in.y, in.x - ox, in.y - oy,
-                in.x / 20.0, 165.0 - in.y / 20.0);
-        fclose(fp);
-    }
-#endif
-}
+    if (in.rec < 0) { if (err) *err = "调试注入的实例不在配置表里，无法保存"; return false; }
+    if (dataFile_.empty()) { if (err) *err = "没有已加载的装饰配置表"; return false; }
+    const std::string path = ResAssetsPath(dataFile_.c_str());
 
-void Layer::DumpCalib()
-{
-    if (sel_ < 0 || sel_ >= (int)insts_.size()) { Log("[SCENEANI-CAL] 没有选中实例\n"); return; }
-    const Instance& in = insts_[sel_];
-    const int ox = (sel_ < (int)origX_.size()) ? origX_[sel_] : in.x;
-    const int oy = (sel_ < (int)origY_.size()) ? origY_[sel_] : in.y;
-    Log("[SCENEANI-CAL][落表] no=%d,%s,原y=%d,原x=%d,新y=%d,新x=%d,dy=%+d,dx=%+d,格x=%.1f,格y=%.1f\n",
-        in.no, in.logic.c_str(), oy, ox, in.y, in.x, in.y - oy, in.x - ox,
-        in.x / 20.0, 165.0 - in.y / 20.0);
-    // 另存一份，跨进程保留（发行版不落盘）
-#ifndef GDXY2_RELEASE
-    if (FILE* fp = fopen("scene_ani_cal.log", "a"))
+    std::vector<uint8_t> buf;
     {
-        fprintf(fp, "%d,%s,%d,%d,%d,%d,%d,%d\n",
-                in.no, in.logic.c_str(), oy, ox, in.y, in.x, in.y - oy, in.x - ox);
-        fclose(fp);
+        FILE* f = fopen(path.c_str(), "rb");
+        if (!f) { if (err) *err = "打开配置表失败: " + dataFile_; return false; }
+        fseek(f, 0, SEEK_END);
+        long sz = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (sz <= 8) { fclose(f); if (err) *err = "配置表为空或损坏: " + dataFile_; return false; }
+        buf.resize((size_t)sz);
+        const size_t got = fread(buf.data(), 1, (size_t)sz, f);
+        fclose(f);
+        if (got != (size_t)sz) { if (err) *err = "读取配置表不完整: " + dataFile_; return false; }
     }
-#endif
+    if (memcmp(buf.data(), "SAI1", 4) != 0) { if (err) *err = "配置表头不是 SAI1: " + dataFile_; return false; }
+    const uint32_t count = *(const uint32_t*)(buf.data() + 4);
+    if ((uint32_t)in.rec >= count) { if (err) *err = "记录下标越界"; return false; }
+
+    size_t p = 8;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        if (p + 4 + 4 + 4 + 16 + 1 > buf.size()) { if (err) *err = "配置表记录截断"; return false; }
+        const size_t recOff = p;
+        const uint32_t mid = *(const uint32_t*)(buf.data() + p); p += 4;
+        p += 8;                                  // y, x
+        p += 16;                                 // key[16]
+        const uint8_t plen = buf[p]; ++p;
+        if (p + plen > buf.size()) { if (err) *err = "配置表路径截断"; return false; }
+        if ((int)i == in.rec)
+        {
+            const std::string pth((const char*)buf.data() + p, plen);
+            if ((int)mid != mapId_ || pth != in.logic)
+            {
+                if (err) *err = "配置表记录与载入时不一致（地图号或资源名对不上），未写入";
+                return false;
+            }
+            const int32_t ny = (int32_t)in.y;
+            const int32_t nx = (int32_t)in.x;
+            memcpy(buf.data() + recOff + 4, &ny, 4);
+            memcpy(buf.data() + recOff + 8, &nx, 4);
+            const std::string tmp = path + ".tmp";
+            FILE* wf = fopen(tmp.c_str(), "wb");
+            if (!wf) { if (err) *err = "写临时文件失败: " + tmp; return false; }
+            const size_t put = fwrite(buf.data(), 1, buf.size(), wf);
+            const bool ok = (put == buf.size()) && (fflush(wf) == 0) && !ferror(wf);
+            fclose(wf);
+            if (!ok) { remove(tmp.c_str()); if (err) *err = "写入临时文件失败"; return false; }
+            remove(path.c_str());
+            if (rename(tmp.c_str(), path.c_str()) != 0)
+            {
+                remove(tmp.c_str());
+                if (err) *err = "替换配置表失败（文件可能被占用）: " + dataFile_;
+                return false;
+            }
+            if (sel_ < (int)origX_.size()) origX_[sel_] = in.x;
+            if (sel_ < (int)origY_.size()) origY_[sel_] = in.y;
+            in.baseX = in.x; in.baseY = in.y; in.hasBase = true;
+            Log("[SCENEANI-CAL] 落表 %s：地图%d 记录#%d no=%d %s -> x=%d y=%d\n",
+                dataFile_.c_str(), mapId_, in.rec, in.no, in.logic.c_str(), in.x, in.y);
+            return true;
+        }
+        p += plen;
+    }
+    if (err) *err = "配置表里找不到记录下标 " + std::to_string(in.rec);
+    return false;
 }
 // ── 给 F12 面板用的离线索引（只读 bin，不依赖当前进入的地图）────────────────
 namespace

@@ -38,6 +38,8 @@ struct Instance
     // 这里用坐标哈希给每个实例一个固定起始帧偏移（重启后不闪变，但彼此错开）。
     unsigned char phase = 0;
     int no = 0;             // 序号（1 起）：只统计通过过滤的实例，与导出的核对表一致
+    // 该实例在加载的 scene_ani_*.bin 里的记录下标（-1 = 调试注入/不可保存）——Alt+S 落表按它回写
+    int rec = -1;
     // 表里的"真·原值"：从 scene_ani_v3_full493.bin.orig 读回，用来算累计偏移。
     // 不能拿当前 bin 的值当原值 —— bin 里已经写过标定值，那样 dx/dy 会越算越小，看不出真实改动。
     int baseY = 0, baseX = 0;
@@ -82,21 +84,21 @@ public:
     void SetIndexOverlay(bool on) { indexOverlay_ = on; }
     bool IndexOverlay() const { return indexOverlay_; }
 
-    // ── 手动微调（F9 开关）：对着官方客户端逐像素对位 ────────────────────
-    //   F9      开/关微调模式（开启时选中的那条会画品红框 + 锚点十字）
-    //   F7 / F8 在当前可见的实例里上一条 / 下一条
-    //   方向键  ±1px（左/右改 x，上/下改 y）
-    //   Shift+方向键 ±10px
-    //   F10     把当前选中条目的"原始坐标 → 现在坐标"写进 scene_ani_cal.log
-    // 每次微调都会往 debug.txt 打一行 [SCENEANI-CAL]，方便事后统一改表。
-    void ToggleCalib();
+    // ── 手动微调（与 GM 面板「动画边框」「传送点边框」同一套逻辑）────────────
+    //   F12 GM 面板「地图特效调试」复选框开/关编辑模式（开启时选中的那条画品红框 + 锚点十字）
+    //   左键点选装饰特效并按住拖动到任意位置（跟手，像素坐标，夹在本地图范围内）
+    //   右键取消选中；Alt+S 把选中条目的坐标写回 scene_ani_*.bin 配置表原文件
+    //   （原 F1 开关 / 方向键 ±1±10 / \ 落表 已全部删除）
+    void SetCalib(bool on);                 // 进入/退出编辑模式（进入时自动选屏幕内离中心最近的一条）
     bool Calib() const { return calib_; }
-    void SelectDelta(int d);
-    void Nudge(int dx, int dy);
-    void DumpCalib();
+    void ClearSelection() { sel_ = -1; }
+    const Instance* Selected() const
+    { return (sel_ >= 0 && sel_ < (int)insts_.size()) ? &insts_[sel_] : nullptr; }
     // 鼠标点选：屏幕坐标落在哪条实例的贴图框里就选它（返回 true 表示选中了）
     bool PickAt(int sx, int sy);
-    // 当前选中条目的一句话状态（给窗口标题用，F1 之后能立刻看到有没有生效）
+    void MoveSelectedTo(int x, int y);      // 拖动：直接把选中实例挪到 (x, y)（地图像素）
+    bool SaveCalib(std::string* err);       // Alt+S：把选中实例坐标写回 dataFile_ 指向的 bin
+    // 当前选中条目的一句话状态（日志/自检用）
     std::string SelStatus() const;
     int  AtlasCount() const { return (int)atlases_.size(); }
     int  MissingCount() const { return missing_; }

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cerrno>
 #include "Was.h"
+#include "../../platform/platform.h"
 
 // 全局搜索目录(按优先级排列)
 // 目录集中在 utils.cpp：ResWdfDir() / ResWdfDirAlt()
@@ -450,6 +451,165 @@ int WdfManager::ExportAllCharResources(const char* wdfName, const std::string& o
         }
     }
     printf("[OK] 导出完成: 命中 %d 个,成功导出 %d 个 -> %s/char/\n",total, ok, outRoot.c_str());
+    return ok;
+}
+
+// GGELUA gxy2.hash 同口径的资源路径哈希：
+//   UTF-8 转 GBK → 大写转小写、'/' 转 '\' → 260 字节 strncpy 缓冲（尾部补 0）
+//   按 4 字节小端整数逐个参与混淆轮，末尾补两个固定 word，返回 32 位哈希。
+//   注意 WDF 内的路径是去掉 WDF 名前缀后的相对路径（如 smap.wdf 里存的是 patch_2011/1001.tcp）。
+static uint32_t Gxy2PathHash(const std::string& utf8Path) {
+    std::string s = Utf8ToGbk(utf8Path);
+    for (char& c : s) {
+        unsigned char u = (unsigned char)c;
+        if (u >= 'A' && u <= 'Z') c = (char)(u + 32);
+        else if (c == '/') c = '\\';
+    }
+    if (s.size() > 259) s.resize(259);
+    uint8_t buf[260] = {};
+    if (!s.empty()) memcpy(buf, s.data(), s.size());
+
+    std::vector<uint32_t> words;
+    for (int i = 0; i < 65; ++i) {
+        uint32_t w = 0;
+        memcpy(&w, buf + i * 4, 4);
+        if (w == 0) break;
+        words.push_back(w);
+    }
+    words.push_back(0x9BE74448u);
+    words.push_back(0x66F42C48u);
+
+    uint32_t r11 = 0xF4FA8928u;
+    uint32_t r10 = 0x7758B42Bu;
+    uint32_t r9  = 0x37A8470Eu;
+    for (uint32_t w : words) {
+        r10 ^= w;
+        r9  ^= w;
+        r11 = (r11 << 1) | (r11 >> 31);
+        uint32_t r8 = r11 ^ 0x267B0B11u;
+        uint32_t edx = (((r8 + r10) & 0xBDEB77DEu) | 0x02040801u);
+        uint64_t prod = (uint64_t)edx * (uint64_t)r9;
+        uint32_t hi = (uint32_t)(prod >> 32);
+        uint32_t lo = (uint32_t)prod;
+        uint32_t eax = lo + 1u;
+        if (hi == 0) eax = lo;
+        uint64_t rdx = (uint64_t)eax + (uint64_t)hi;
+
+        uint32_t ecx = (((r8 + r9) & 0x7D7EBBDEu) | 0x00804021u);
+        uint32_t raxHi = (uint32_t)(rdx >> 32);
+        uint32_t r9d = (uint32_t)(rdx + 1u);
+        if (raxHi == 0) r9d = (uint32_t)rdx;
+
+        uint64_t prod2 = (uint64_t)ecx * (uint64_t)r10;
+        uint32_t hi2 = (uint32_t)(prod2 >> 32);
+        uint32_t lo2 = (uint32_t)prod2;
+        uint64_t rdx2 = (uint64_t)lo2 + (uint64_t)hi2 * 2u;
+        uint32_t r10d = (uint32_t)(rdx2 + 2u);
+        if ((uint32_t)(rdx2 >> 32) == 0) r10d = (uint32_t)rdx2;
+
+        r9 = r9d;
+        r10 = r10d;
+    }
+    return r9 ^ r10;
+}
+
+static std::string LowerBaseName(const std::string& path) {
+    size_t slash = path.find_last_of("/\\");
+    std::string file = (slash == std::string::npos) ? path : path.substr(slash + 1);
+    size_t dot = file.find_last_of('.');
+    if (dot != std::string::npos) file.resize(dot);
+    for (char& c : file) c = (char)tolower((unsigned char)c);
+    return file;
+}
+
+// 已知资源家族的「真实路径 → gxy2 哈希」反查表。
+// WDF 索引本身只存哈希、不存文件名；这里按各 WDF 的标准命名规则枚举候选路径反查。
+static void BuildKnownWdfNames(const std::string& baseLower,
+                               std::unordered_map<uint32_t, std::string>& out) {
+    auto add = [&](const std::string& rel) {
+        out.emplace(Gxy2PathHash(rel), rel);
+    };
+    if (baseLower == "smap") {
+        // 小地图缩略图：当前客户端口径 smap/patch_2011/<id>.tcp（WDF 内相对路径去掉 smap/），
+        // 另有少量旧条目直接是 smap/<id>.tcp。
+        for (int i = 0; i <= 9999; ++i) {
+            char buf[64];
+            snprintf(buf, sizeof(buf), "patch_2011/%d.tcp", i);
+            add(buf);
+            snprintf(buf, sizeof(buf), "%d.tcp", i);
+            add(buf);
+        }
+    } else if (baseLower == "shape") {
+        static const char* actions[] = { "stand", "walk", "run", "attack", "defend",
+                                         "hit", "die", "sit", "cry", "angry", "salute",
+                                         "attack2", "rest", "shake", "turn" };
+        for (int id = 0; id <= 9999; ++id) {
+            for (const char* act : actions) {
+                char buf[96];
+                snprintf(buf, sizeof(buf), "char/%04d/%s.tcp", id, act);
+                add(buf);
+            }
+        }
+    }
+}
+
+int WdfManager::ExportAllHashesToTcp(const std::string& wdfPath, const std::string& outDir,
+                                     std::string* err, int* namedCount) {
+    if (err) err->clear();
+    if (namedCount) *namedCount = 0;
+    if (wdfPath.empty() || !plat::FileExists(wdfPath)) {
+        if (err) *err = "找不到 WDF 文件";
+        return -1;
+    }
+    Wdf wdf;
+    if (!wdf.Open(plat::ToNative(wdfPath).c_str())) {
+        if (err) *err = "打开 WDF 失败（不是有效 PFDW 文件）";
+        return -1;
+    }
+    if (!plat::EnsureDir(outDir)) {
+        if (err) *err = "无法创建输出目录";
+        return -1;
+    }
+    const auto& entries = wdf.AllEntries();
+    std::vector<uint32_t> keys;
+    keys.reserve(entries.size());
+    for (auto& kv : entries) keys.push_back(kv.first);
+    std::sort(keys.begin(), keys.end());
+
+    std::unordered_map<uint32_t, std::string> knownNames;
+    BuildKnownWdfNames(LowerBaseName(wdfPath), knownNames);
+
+    int ok = 0, fail = 0, named = 0;
+    for (uint32_t hash : keys) {
+        std::vector<uint8_t> buf;
+        if (!wdf.GetResource(hash, buf)) { fail++; continue; }
+        std::string rel;
+        auto it = knownNames.find(hash);
+        if (it != knownNames.end()) {
+            rel = it->second;
+            named++;
+        } else {
+            char name[32];
+            snprintf(name, sizeof(name), "%08X.tcp", hash);
+            rel = name;
+        }
+        std::string full = outDir + "/" + rel;
+        size_t slash = full.find_last_of('/');
+        if (slash != std::string::npos) plat::EnsureDir(full.substr(0, slash));
+        FILE* fp = fopen(plat::ToNative(full).c_str(), "wb");
+        if (!fp) { fail++; continue; }
+        if (!buf.empty()) fwrite(buf.data(), 1, buf.size(), fp);
+        fclose(fp);
+        ok++;
+    }
+    printf("[OK] WDF 全部哈希导出: %s -> %s (成功 %d / 失败 %d / 总计 %zu，真实文件名 %d)\n",
+           wdfPath.c_str(), outDir.c_str(), ok, fail, entries.size(), named);
+    if (namedCount) *namedCount = named;
+    if (fail > 0 && err) {
+        char tail[64];
+        snprintf(tail, sizeof(tail), "%d 个条目写出失败", fail);
+        *err = tail;
+    }
     return ok;
 }
 

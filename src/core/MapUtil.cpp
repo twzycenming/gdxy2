@@ -33,19 +33,34 @@ std::string MapPathById(int id)
     p = ResDataPathGbk(rel);
     if (MapFileExists(p.c_str())) return p;
 
-    // lua 服务端的大地图编号（101349/101529…）在客户端场景文件里按后 4 位存放
-    //   （101349→1349、101529→1529）；直接按原号找不到时才回退，避免误伤 11015 这类真号
-    if (id >= 100000)
+    // lua 资源:getmap 口径（资源/资源.lua:196-208）：
+    //   5 位图号（重复地图，如 11074 服装店）和 6 位长号（101349 灵兽村）
+    //   在客户端场景文件里都按 id % 10000 的 4 位短号存放（11074→1074、101349→1349）。
+    //   直接按原号找不到时才回退，避免误伤确实存在同名文件的图。
+    if (id > 10000)
     {
         const int shortId = id % 10000;
-        snprintf(rel, sizeof(rel), "newscene\\%d.map", shortId);
-        p = ResDataPathGbk(rel);
-        if (MapFileExists(p.c_str())) return p;
+        if (id > 100000)
+        {
+            snprintf(rel, sizeof(rel), "newscene\\%d.map", shortId);
+            p = ResDataPathGbk(rel);
+            if (MapFileExists(p.c_str())) return p;
+        }
         snprintf(rel, sizeof(rel), "scene\\%d.map", shortId);
         p = ResDataPathGbk(rel);
         if (MapFileExists(p.c_str())) return p;
     }
     return std::string();
+}
+
+// 逻辑地图号（跳转表/地图名/NPC/音乐使用的编号）与场景文件短号分离：
+//   - 5 位重复地图（11013/11015/11022/11043/11074…）保留完整号，用来区分
+//     与 4 位原图共用同一张 .map 的不同室内场景；
+//   - 6 位 10xxxx 是 lua 长号，本工程沿用既有约定折成后 4 位（101300→1300）。
+int NormalizeLogicMapId(int id)
+{
+    if (id >= 100000 && id < 110000) return id - 100000;
+    return id;
 }
 
 // 从地图文件路径里取图号（...\scene\1208.map -> 1208），

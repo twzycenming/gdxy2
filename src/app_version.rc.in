@@ -1,0 +1,31 @@
+// Generated from src/app_version.rc.in by src/gen_app_version_rc.ps1.
+// Do not edit the generated copy in build*/; change Makefile APPVER instead.
+#include <windows.h>
+
+VS_VERSION_INFO VERSIONINFO
+  FILEVERSION     @APPVER_COMMA@
+  PRODUCTVERSION  @APPVER_COMMA@
+  FILEFLAGSMASK   0x3fL
+  FILEFLAGS       0x0L
+  FILEOS          VOS__WINDOWS32
+  FILETYPE        VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "FileDescription",  "大话西游2单机_踏雪\0"
+      VALUE "CompanyName",      "踏雪\0"
+      VALUE "FileVersion",      "@APPVER@\0"
+      VALUE "InternalName",     "was_test.exe\0"
+      VALUE "OriginalFilename", "was_test.exe\0"
+      VALUE "ProductName",      "ggelua 5.3 \0"
+      VALUE "ProductVersion",   "@APPVER@\0"
+      VALUE "LegalCopyright",   "Copyright (C) 2026\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x804, 1200
+  END
+END

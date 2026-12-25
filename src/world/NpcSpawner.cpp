@@ -40,7 +40,6 @@ void ScatterPlayers(NpcSpawnCtx& c)
     auto& simPlayer  = c.simPlayer;
     auto& questWindow    = c.questWindow;
     auto& questNpcReq    = c.questNpcReq;
-    auto& currentMapFile = c.currentMapFile;
     if (!map) return;
     int wpx = map->width, hpx = map->height;
     int cellRows = hpx / 20, cellCols = wpx / 20;
@@ -235,7 +234,6 @@ void RefreshGangWuguan(NpcSpawnCtx& c)
     auto& roleId     = c.roleId;
     auto& npcList    = c.npcList;
     auto& simPlayer  = c.simPlayer;
-    auto& currentMapFile = c.currentMapFile;
     if (roleId <= 0 || !c.map) return;
     const std::string qName = "日常_帮派任务";
 
@@ -264,7 +262,7 @@ void RefreshGangWuguan(NpcSpawnCtx& c)
     if (!GangQuest::WuguanInfo(roleId, &mi.name, &mi.mapId, &mi.expireAt))
     { dropNpc(); return; }
 
-    const int curMap = MapIdFromPath(currentMapFile);
+    const int curMap = c.curMapId;
     if (mi.mapId != curMap) { dropNpc(); return; }   // 武官在别的图：本图不生成
 
     const long long now = (long long)time(nullptr);
@@ -350,7 +348,6 @@ void RefreshQuestNpc(NpcSpawnCtx& c)
     auto& simPlayer  = c.simPlayer;
     auto& questWindow    = c.questWindow;
     auto& questNpcReq    = c.questNpcReq;
-    auto& currentMapFile = c.currentMapFile;
     if (roleId <= 0) return;
     const std::string qName = "日常_情花任务";
     auto dropNpc = [&]() {
@@ -399,7 +396,7 @@ void RefreshQuestNpc(NpcSpawnCtx& c)
         }
     }
 
-    const int curMap = MapIdFromPath(currentMapFile);
+    const int curMap = c.curMapId;
     QuestStore::MonsterInfo mi;
     const bool hasMi = QuestStore::GetMonsterInfo(roleId, qName, &mi);
     bool exists = false;
@@ -481,7 +478,6 @@ void RefreshFiveRingNpc(NpcSpawnCtx& c)
     auto& simPlayer  = c.simPlayer;
     auto& questWindow    = c.questWindow;
     auto& questNpcReq    = c.questNpcReq;
-    auto& currentMapFile = c.currentMapFile;
     if (roleId <= 0) return;
     const std::string qName = "日常_五环任务";
 
@@ -513,7 +509,7 @@ void RefreshFiveRingNpc(NpcSpawnCtx& c)
     QuestNpc::StepInfo st;
     if (!QuestNpc::CurrentStep(roleId, qName, &st) || !st.valid) { dropNpc(); return; }
 
-    const int curMap = MapIdFromPath(currentMapFile);
+    const int curMap = c.curMapId;
     bool exists = false;
     bool dropped = false;
     for (auto it = npcList.begin(); it != npcList.end(); )
@@ -619,7 +615,6 @@ void RefreshChainNpc(NpcSpawnCtx& c)
     auto& simPlayer  = c.simPlayer;
     auto& questWindow    = c.questWindow;
     auto& questNpcReq    = c.questNpcReq;
-    auto& currentMapFile = c.currentMapFile;
     if (roleId <= 0) return;
     const std::string qName = QuestChain::kQuestName;
 
@@ -681,7 +676,7 @@ void RefreshChainNpc(NpcSpawnCtx& c)
             if (n.type == NpcType::Player) { simPlayer = &n; break; }
     }
     if (exists) return;
-    if (wantMap != MapIdFromPath(currentMapFile)) return;
+    if (wantMap != c.curMapId) return;
 
     // QuestChain 里 NPCy/战斗y 来自 lua npc.lua / 任务链数据，都是底边坐标；
     // NpcInfo.worldY 是顶部原点，这里翻一次再渲染。
@@ -735,7 +730,6 @@ void RefreshXunfangNpc(NpcSpawnCtx& c)
     auto& simPlayer  = c.simPlayer;
     auto& questWindow    = c.questWindow;
     auto& questNpcReq    = c.questNpcReq;
-    auto& currentMapFile = c.currentMapFile;
     if (roleId <= 0) return;
     const std::string qName = Xunfang::kQuestName;
 
@@ -768,7 +762,7 @@ void RefreshXunfangNpc(NpcSpawnCtx& c)
     for (auto& n : npcList)
         if (n.questNpc == qName) { exists = true; break; }
     if (exists) return;
-    if (Xunfang::MapId() != MapIdFromPath(currentMapFile)) return;
+    if (Xunfang::MapId() != c.curMapId) return;
 
     // Xunfang::NpcY() 是 lua 固定坐标（从地图底边算），worldY 要顶部原点
     const int cellRows = map->height / 20;
@@ -818,7 +812,6 @@ void RefreshDigongNpc(NpcSpawnCtx& c)
     auto& simPlayer  = c.simPlayer;
     auto& questWindow    = c.questWindow;
     auto& questNpcReq    = c.questNpcReq;
-    auto& currentMapFile = c.currentMapFile;
     if (roleId <= 0) return;
     const std::string qName = Digong::kQuestName;
 
@@ -854,7 +847,7 @@ void RefreshDigongNpc(NpcSpawnCtx& c)
         if (n.questNpc == qName) { exists = true; break; }
     if (exists) return;
 
-    const int curMap = MapIdFromPath(currentMapFile);
+    const int curMap = c.curMapId;
     const int cellCols = map->width / 20;
     const int cellRows = map->height / 20;
     // Digong 存档里的 x/y 是 lua 口径（y 从底边算）；worldY 需要顶部原点
@@ -919,7 +912,6 @@ void RefreshDatuNpc(NpcSpawnCtx& c)
     auto& simPlayer  = c.simPlayer;
     auto& questWindow    = c.questWindow;
     auto& questNpcReq    = c.questNpcReq;
-    auto& currentMapFile = c.currentMapFile;
     if (roleId <= 0) return;
     const std::string qName = Datu::kQuestName;
     auto dropNpc = [&]() {
@@ -953,7 +945,7 @@ void RefreshDatuNpc(NpcSpawnCtx& c)
         if (n.questNpc == qName) { exists = true; break; }
     if (exists) return;
 
-    const int curMap = MapIdFromPath(currentMapFile);
+    const int curMap = c.curMapId;
     if (sp.mapId != curMap) return;      // lua 只在逃犯所在图生成，玩家走过去再补
 
     const int cellCols = map->width / 20;
@@ -1018,7 +1010,6 @@ void RefreshIslandNpc(NpcSpawnCtx& c)
     auto& npcList    = c.npcList;
     auto& simPlayer  = c.simPlayer;
     auto& questWindow    = c.questWindow;
-    auto& currentMapFile = c.currentMapFile;
     if (!map || roleId <= 0) return;
     const std::string qName = IslandFind::kQuestName;
 
@@ -1067,7 +1058,7 @@ void RefreshIslandNpc(NpcSpawnCtx& c)
         if (n.questNpc == qName) { exists = true; break; }
     if (exists) return;
 
-    const int curMap = MapIdFromPath(currentMapFile);
+    const int curMap = c.curMapId;
     if (sp.mapId != curMap) return;     // 只生成在任务记下的地图（1213），走到该图再补
 
     const int cellCols = map->width / 20;
@@ -1109,9 +1100,8 @@ void RefreshFieldEventNpc(NpcSpawnCtx& c)
     auto& simPlayer  = c.simPlayer;
     auto& questWindow    = c.questWindow;
     auto& questNpcReq    = c.questNpcReq;
-    auto& currentMapFile = c.currentMapFile;
     if (roleId <= 0) return;
-    const int curMap = MapIdFromPath(currentMapFile);
+    const int curMap = c.curMapId;
     for (int kk = 0; kk < FieldEvent::kKindCount; ++kk)
     {
         const FieldEvent::Kind k = (FieldEvent::Kind)kk;
@@ -1182,9 +1172,8 @@ void RefreshShimenNpc(NpcSpawnCtx& c)
     auto& simPlayer  = c.simPlayer;
     auto& questWindow    = c.questWindow;
     auto& questNpcReq    = c.questNpcReq;
-    auto& currentMapFile = c.currentMapFile;
     if (roleId <= 0) return;
-    const int curMap = MapIdFromPath(currentMapFile);
+    const int curMap = c.curMapId;
     bool inMap = false;
     for (int i = 0; i < Shimen::MapCount(); ++i)
         if (Shimen::MapAt(i) == curMap) { inMap = true; break; }
@@ -1247,9 +1236,8 @@ void RefreshDishaNpc(NpcSpawnCtx& c)
     auto& simPlayer  = c.simPlayer;
     auto& questWindow    = c.questWindow;
     auto& questNpcReq    = c.questNpcReq;
-    auto& currentMapFile = c.currentMapFile;
     if (roleId <= 0) return;
-    const int curMap = MapIdFromPath(currentMapFile);
+    const int curMap = c.curMapId;
     for (int st = 1; st <= Disha::Steps(); ++st)
     {
         bool inMap = false;
@@ -1342,10 +1330,9 @@ void RefreshStoryNpc(NpcSpawnCtx& c)
     auto& roleId     = c.roleId;
     auto& npcList    = c.npcList;
     auto& simPlayer  = c.simPlayer;
-    auto& currentMapFile = c.currentMapFile;
     if (!map || roleId <= 0) return;
 
-    const int mapId = MapIdFromPath(currentMapFile);
+    const int mapId = c.curMapId;
     std::vector<StoryQuest::TargetNpc> need;
     StoryQuest::PendingTargets(roleId, mapId, &need);
 

@@ -227,6 +227,13 @@ std::vector<NpcInfo> CreateNpcsForMap(int mapId, int mapTileH)
         if (cfg.destTileY > 0.0f) cfg.destTileY = (float)mapTileH - cfg.destTileY;
         NpcInfo n;
         n.Init(cfg);
+        // 非组队假人（地图上随机游走的模拟玩家，如 1208 的测绘队）统一按 0 转角色名字颜色上色；
+        // 组队跟随体不经过这里（SpawnFreeTeam / 伙伴跟随体会自己按转生或主角色设置），不受影响。
+        if (cfg.type == (int)NpcType::Player)
+        {
+            n.reincarn  = 0;
+            n.nameColor = RoleNameColorOfReincarn(0);
+        }
         n.wanderTimer = 1.0f + (rand() % 40) / 10.0f;
         npcs.push_back(std::move(n));
         Log("[EXTRA] 图%d 附加会走的NPC %s（type=%d）显示坐标(%.0f,%.0f) → 世界格(%.0f,%.0f)\n",

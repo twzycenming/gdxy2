@@ -16,12 +16,18 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace MapNameTable
 {
 
 // name → 图号；exists 为空表示不校验。找不到（或同名全部不可用）返回 0
 int FindId(const std::string& name, const std::function<bool(int)>& exists);
+
+// name → 全部同名候选图号（按表内顺序、长号已折成短号、去重）。
+//   同名多图（如 东海渔村 = 101464→1464 和 1208）时，调用方可以按「当前图 / 跳转可达」再挑一次，
+//   不能只认表里第一个有 .map 的（别名图 1464 在跳转网络里没有边，跨图寻路会直接失败）。
+std::vector<int> IdsOf(const std::string& name);
 
 // 图号 → 名字（第一个对得上的）；查不到返回空串
 std::string NameOf(int id);

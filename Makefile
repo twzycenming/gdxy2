@@ -111,7 +111,7 @@ SQL_IMPLIB := $(LIBDIR)/libsqlite3.dll.a
 # 默认 1.0.0 —— 对齐服务端 SERVER_EXE_VERSION，首次部署不会触发下载；
 # 以后服务端换新 exe 时两边一起加版本：make APPVER=1.0.1。
 # gdxy2.ini [H264] ExeVersion 可运行时覆盖（一般不用填）。
-APPVER ?= 1.0.2
+APPVER ?= 1.0.5
 
 #================ Compile Options ================
 # 源码是 GBK 编码：GCC 默认把源码当 UTF-8 处理，但实测中文注释/字符串
@@ -197,6 +197,12 @@ RCSRC  := src/app.rc
 RCICON := assets/loge.ico
 RCOBJ  := $(BUILD_DIR)/app_res.o
 
+# 主程序版本资源（文件属性里看到的 exe FileVersion/ProductVersion）：
+# 由 src/app_version.rc.in 按 Makefile 的 APPVER 现场生成 rc，再编成 COFF 资源对象链接进 exe。
+# 这样 APPVER 改了，资源里的版本号会自动跟着变，不需要手工改 rc。
+APPVER_RC    := $(BUILD_DIR)/app_version.rc
+APPVER_RCOBJ := $(BUILD_DIR)/app_version_res.o
+
 #================ Source Files ================
 
 SRCS := main.cpp $(wildcard $(SRC_DIR)/*.cpp) $(wildcard $(SRC_DIR)/*/*.cpp)
@@ -225,7 +231,7 @@ CSRCS := $(SRC_DIR)/core/tweetnacl.c \
 
 OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(SRCS)) \
         $(patsubst %.c,$(BUILD_DIR)/%.o,$(CSRCS)) \
-        $(RCOBJ)
+        $(RCOBJ) $(APPVER_RCOBJ)
 
 DEPS := $(OBJS:.o=.d)
 
@@ -389,6 +395,15 @@ $(BUILD_DIR)/src/dk.o: src/dk.cpp Makefile
 $(RCOBJ): $(RCSRC) $(RCICON)
 	@if not exist "$(dir $@)" mkdir "$(dir $@)"
 	$(WINDRES) -I . --input $(RCSRC) --output $@ --output-format=coff
+	@echo Resource compiled: $@
+
+# 主程序 VERSIONINFO 资源：每次 make 都按当前 APPVER 生成（内容没变时脚本不覆盖文件）
+$(APPVER_RC): FORCE
+	@if not exist "$(dir $@)" mkdir "$(dir $@)"
+	powershell -NoProfile -ExecutionPolicy Bypass -File "$(SRC_DIR)\gen_app_version_rc.ps1" -AppVer "$(APPVER)" -Out "$@"
+
+$(APPVER_RCOBJ): $(APPVER_RC) $(SRC_DIR)/app_version.rc.in $(SRC_DIR)/gen_app_version_rc.ps1
+	$(WINDRES) -c 936 --input $(APPVER_RC) --output $@ --output-format=coff
 	@echo Resource compiled: $@
 
 #================ Clean ================

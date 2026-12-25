@@ -359,9 +359,10 @@ struct HeroSpawnInfo
 // 起始地图文件：延迟求值。MapPathById 要读 utils.cpp 里的 g_dataRoot，
 // ndk-build 下两个编译单元的静态初始化顺序是反的，放全局初始化会解析成空串。
 std::string g_startMapFile;
+int g_startMapId = 0;   // 起始逻辑地图号（5 位重复地图如 11074 不能只从文件短号反推）
 static void EnsureStartMapFile()
 {
-    if (g_startMapFile.empty()) g_startMapFile = MapPathById(1208);
+    if (g_startMapFile.empty()) { g_startMapFile = MapPathById(1208); g_startMapId = 1208; }
 }
 static HeroSpawnInfo HERO_SPAWN ={935.0f / 20.0f, 260.0f / 20.0f, 0};
 static const int HERO_BATTLE_DIR = 2;   // 战斗朝向：实测 2 正确（1 基的 2 = 左上）
@@ -498,8 +499,7 @@ static int MapSpriteHeight(HeroAnim* anim)
             if (f->rowAlpha[y] >= 6) { topRow = y; break; }
     }
     int h = f->keyY - topRow;             // 可见脚底 → 可见顶
-    Log("[SHOUT] 取高度: keyY=%d contentTop=%d topRow=%d h=%d baseRow=%d frameH=%d\n",
-        f->keyY, f->contentTop, topRow, h, f->baseRow, f->height);
+    // Log("[SHOUT] 取高度: keyY=%d contentTop=%d topRow=%d h=%d baseRow=%d frameH=%d\n",f->keyY, f->contentTop, topRow, h, f->baseRow, f->height);
     if (h <= 4) h = (f->keyY > 4) ? f->keyY : 60;
     return h;
 }
@@ -919,7 +919,7 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
     if (!EnsureAudioInit())
         Log("[AUDIO] 初始化失败，音效/BGM 都会静音\n");
 
-    SDL_SetWindowTitle(window, "大话西游2 踏雪 v1.0.2");
+    SDL_SetWindowTitle(window, "大话西游2 踏雪 v1.0.5");
     // 窗口尺寸/位置的唯一入口（登录页不经过这里，所以登录页/创建角色/选角页永远 640x480）：
     // 进游戏这一刻按 gdxy2.ini [Display] Width/Height 定分辨率（系统窗点分辨率时写进去的），
     // 只认系统窗那三档 640x480 / 800x600 / 1024x600，其它值按最接近的一档处理，没配置就 800x600。
@@ -1172,7 +1172,7 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
             int id = atoi(mp);
             if (id > 0) {
                 std::string q = MapPathById(id);
-                if (!q.empty()) g_startMapFile = q;
+                if (!q.empty()) { g_startMapFile = q; g_startMapId = NormalizeLogicMapId(id); }
                 // 地图缺失（如万寿山 101299 / 孔庙 101386 暂无 .map 资源）静默忽略，不报错
             }
         }
@@ -1448,6 +1448,10 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
             pts.swap(out);
         };
         std::string currentMapFile =g_startMapFile;
+        // 当前逻辑地图号：与 currentMapFile 解耦，5 位重复地图（如 11074）与 4 位原图
+        // 共用同一张 scene/xxxx.map 时，跳转出口/地图名/NPC/音乐仍按逻辑号区分。
+        int currentMapId = NormalizeLogicMapId(g_startMapId > 0 ? g_startMapId : MapIdFromPath(currentMapFile));
+        auto CurrentMapId = [&]() -> int { return currentMapId; };
         // 按「场景特效」开关加载/清空当前地图的两套特效动画：
         //   旧地图 MapAnim（misc/aninfo + mapani） + 新地图 SceneAni（data/npk/scene_ani_*.bin）
         //   关闭时不读表、不建纹理；重新勾选时按当前地图即时加载。
@@ -1690,10 +1694,9 @@ static void RunGame(SDL_Window* window, SDL_Renderer* renderer, long long roleId
                             if (!map) continue;
                             if (cc.tileX * DTSJZ_TILE_W >= map->width ||
                                 cc.tileY * DTSJZ_TILE_H >= map->height) continue;
-                            char path[64];
-                            snprintf(path, sizeof(path), "%s\\%d.map", ResAssetsDir(), cc.targetMap);
-                            if (!MapFileExists(path)) continue;
-                            if (currentMapFile == path) continue;
+                            std::string path = MapPathById(cc.targetMap);
+                            if (path.empty()) continue;
+                            if (path == currentMapFile && NormalizeLogicMapId(cc.targetMap) == CurrentMapId()) continue;
                             float dx = (float)(cc.tileX * DTSJZ_TILE_W) - px;
                             float dy = (float)(cc.tileY * DTSJZ_TILE_H) - py;
                             float d2 = dx * dx + dy * dy;
@@ -3001,7 +3004,7 @@ std::function<void()> openDivineFn;
                 LuaValue& coords = lampData["坐标"];
                 const int cnt = (coords.type == LuaValue::Type::Array && coords.arr)
                     ? (int)coords.arr->size() : 0;
-                const int curMapId = MapIdFromPath(currentMapFile);
+                const int curMapId = CurrentMapId();
                 const int tileH   = map ? (map->height / 20) : 0;
                 const int curGx   = (int)(heroWorldX / 20.0f);
                 const int curGy   = tileH - (int)(heroWorldY / 20.0f);
@@ -3107,7 +3110,7 @@ std::function<void()> openDivineFn;
             if (flightFlag.pending && name == flightFlag.name)
             {
                 npcDialog.Close();
-                const int curMapId = MapIdFromPath(currentMapFile);
+                const int curMapId = CurrentMapId();
                 const int tileH   = map ? (map->height / 20) : 0;
                 const int curGx   = (int)(heroWorldX / 20.0f);
                 const int curGy   = tileH - (int)(heroWorldY / 20.0f);
@@ -3203,7 +3206,7 @@ std::function<void()> openDivineFn;
             //   NpcBattleTpl::BuildNewbieSuoMingGui 按 lua 战斗初始化 逐格组建，
             //   胜利后由 NewbieQuest::OnBattleEnd（进度15 + 地图1004 + 胜利）推进到 16。
             if (hasUiRole && roleId > 0 && flag == "1" && name == "索命鬼" &&
-                MapIdFromPath(currentMapFile) == 1004 &&
+                CurrentMapId() == 1004 &&
                 NewbieQuest::Progress(roleId) == 15)
             {
                 npcBattleReq.pending = true;
@@ -3507,7 +3510,7 @@ std::function<void()> openDivineFn;
             }
             // ⓪ 任务脚本优先（lua 任务:任务NPC菜单）：新手剧情等任务会接管目标 NPC 的选项
             {
-                const int qMapId = MapIdFromPath(currentMapFile);
+                const int qMapId = CurrentMapId();
                 std::string qChat;
                 std::string qPopup;
                 NewbieQuest::TransferReq qXfer;
@@ -3547,7 +3550,7 @@ std::function<void()> openDivineFn;
             {
                 std::string qChat, qPopup;
                 StoryQuest::TransferReq qXfer;
-                const int qMapId = MapIdFromPath(currentMapFile);
+                const int qMapId = CurrentMapId();
                 if (StoryQuest::OnNpcMenu(uiRole, name, flag, &qChat, &qPopup, &qXfer))
                 {
                     if (!qChat.empty()) ChatBox::Get().Add(qChat);
@@ -4631,7 +4634,7 @@ std::function<void()> openDivineFn;
             // 否则 FindPath/同图判定都对不上。
             if (toMap >= 100000 && toMap < 110000) toMap -= 100000;
             travel.toMap = toMap; travel.toGx = gx; travel.toGy = gy;
-            const int curMap = MapIdFromPath(currentMapFile);
+            const int curMap = CurrentMapId();
             travel.srcTh = TravelTileH();
             if (curMap == toMap) {                    // 同图：直接走过去
                 const int th = TravelTileH();
@@ -4664,7 +4667,7 @@ std::function<void()> openDivineFn;
 
         auto UpdateTravel = [&]() {
             if (!travel.active) return;
-            const int curMap = MapIdFromPath(currentMapFile);
+            const int curMap = CurrentMapId();
             // 脏坐标的纵向口径要按"数据作者用的那张图"算（通常是长安 252 格）。
             // 一路取见过的最大图高，避免从商铺(24 格)点任务链接时换算成负值。
             {
@@ -4906,7 +4909,7 @@ std::function<void()> openDivineFn;
                 return;
             }
 
-            const int curId = MapIdFromPath(currentMapFile);
+            const int curId = CurrentMapId();
             int wantId = curId;
             if (byMapId) {
                 wantId = wantIdByNumber;               // 图号写法：直接用，不再按名字查
@@ -4917,8 +4920,22 @@ std::function<void()> openDivineFn;
                     return;
                 }
             } else if (!mapName.empty()) {
-                wantId = MapNameTable::FindId(
-                    mapName, [](int id) { return !MapPathById(id).empty(); });
+                // 同名多图（lua 地图库里 东海渔村 = 101464→1464 和 1208）：
+                //   不能只认表里第一个「有 .map 文件」的图号。别名图（101464→newscene\1464.map）
+                //   在 MapJumpData 跳转表里没有任何边，选中它跨图必报「没找到传送路线」。
+                //   按优先级挑：当前图 > 与当前图有跳转链的图 > 其余有 .map 的候选。
+                const std::vector<int> cands = MapNameTable::IdsOf(mapName);
+                std::vector<int> existing;
+                for (size_t i = 0; i < cands.size(); ++i)
+                    if (!MapPathById(cands[i]).empty()) existing.push_back(cands[i]);
+                wantId = 0;
+                for (size_t i = 0; i < existing.size(); ++i)
+                    if (existing[i] == curId) { wantId = existing[i]; break; }
+                if (wantId == 0)
+                    for (size_t i = 0; i < existing.size(); ++i)
+                        if (!MapJumpTable::FindPath(curId, existing[i]).empty())
+                        { wantId = existing[i]; break; }
+                if (wantId == 0 && !existing.empty()) wantId = existing.front();
                 if (wantId == 0) {
                     Log("[LINK] 没找到叫 %s 的地图\n", mapName.c_str());
                     ChatBox::Get().Add("#Y【系统】#W没找到叫 #G" + mapName + "#W 的地图，走不过去。");
@@ -5315,10 +5332,35 @@ std::function<void()> openDivineFn;
 
         // ==================== NPC：按当前地图号从 lua npc.lua 全量表建 ====================
         // 表在 src/core/NpcMapData.inc（tools/gen_npc_map.py 生成），AnimFactory 里查。
-        const int startMapId = MapIdFromPath(currentMapFile);
+        const int startMapId = CurrentMapId();
         auto npcList = Anim::CreateNpcsForMap(startMapId, map->height / 20);
         int npcEditSelIdx = -1;   // GM「动画边框」编辑模式当前选中的 npcList 下标（-1=未选中）
         int jumpEditSelIdx = -1;  // GM「传送点边框」编辑模式当前选中的 dtsjz.circles 下标（-1=未选中）
+        // GM「动画边框」编辑：鼠标左键按住 NPC 直接拖到任意位置（不再用键盘调）
+        bool  npcDragActive = false;   // 左键正按住选中的 NPC 拖动中
+        bool  npcDragMoved  = false;   // 本次按住期间是否真的挪动过（区分「单击选中」和「拖动」）
+        float npcDragOffX = 0.0f, npcDragOffY = 0.0f;   // 按下点相对 NPC 脚点的偏移（格），拖动时抓哪跟哪、不瞬移
+        // GM「传送点边框」编辑：鼠标左键按住传送点圈直接拖（与动画边框 NPC 同一套逻辑，不再用键盘调）
+        bool  jumpDragActive = false;  // 左键正按住选中的传送点拖动中
+        bool  jumpDragMoved  = false;  // 本次按住期间是否真的挪动过
+        float jumpDragOffX = 0.0f, jumpDragOffY = 0.0f; // 按下点相对传送点格心的偏移（格）
+        // GM「地图特效调试」编辑：鼠标左键按住装饰特效直接拖（与动画/传送点边框同一套鼠标逻辑）
+        bool  fxDragActive = false;    // 左键正按住选中的装饰特效拖动中
+        bool  fxDragMoved  = false;    // 本次按住期间是否真的挪动过
+        float fxDragOffX = 0.0f, fxDragOffY = 0.0f;   // 按下点相对特效像素坐标的偏移
+        // 把 NPC 挪到 (nx, ny)（格）。worldX/Y 是格，home/spawn/target 是像素；
+        // 同步停掉走路、清路径——Alt+S 保存读的就是这同一套字段。
+        auto SetNpcEditPos = [](NpcInfo& en, float nx, float ny) {
+            en.worldX = nx;
+            en.worldY = ny;
+            en.homeX = en.spawnX = nx * 20.0f;
+            en.homeY = en.spawnY = ny * 20.0f;
+            en.targetX = nx * 20.0f;
+            en.targetY = ny * 20.0f;
+            en.walking = false;
+            en.path.clear();
+            en.pathIdx = 0;
+        };
         Log("[NPC] 地图 %d 的 NPC：%d 只\n", startMapId, (int)npcList.size());
         // 折线/各节进度一起清（换图、进战斗、取消跟随、点别的地图都要清，否则残留弧长会让这一节瞬移）
         auto ResetFollowTrail = [&]() {
@@ -5579,7 +5621,7 @@ std::function<void()> openDivineFn;
         };
         // NPC 生成 / 任务刷新：实现在 src\world\NpcSpawner.cpp（C2 拆分）
         NpcSpawnCtx npcCtx{renderer, font, map, roleId, npcList, simPlayer,
-                            questWindow, questNpcReq, currentMapFile};
+                            questWindow, questNpcReq, currentMapFile, startMapId};
         ScatterPlayers(npcCtx);
         SpawnFreeTeam(startMapId);
         SpawnTaskMonsters(npcCtx, startMapId);
@@ -5792,9 +5834,10 @@ std::function<void()> openDivineFn;
             const std::streamoff sz = in.tellg();
             in.seekg(0, std::ios::beg);
             if (sz <= 0) { Log("[MUSIC] 战斗音乐 %s 是空文件\n", used.c_str()); return; }
+            // 先停掉上一首（释放 SDL_RWops），再改 battleMusicBuf，避免音频线程读到已释放内存
+            bgm::stop();                                   // 让出唯一通道
             battleMusicBuf.assign((size_t)sz, 0);
             in.read((char*)battleMusicBuf.data(), (std::streamsize)sz);
-            bgm::stop();                                   // 让出唯一通道
             if (bgm::play_mp3_from_memory(battleMusicBuf.data(), battleMusicBuf.size())) {
                 battleMusicStoleChannel = true;
                 Log("[MUSIC] 战斗音乐 → %s（%.0f KB）循环播放\n", used.c_str(), battleMusicBuf.size() / 1024.0);
@@ -5808,7 +5851,7 @@ std::function<void()> openDivineFn;
                 bgm::stop();                               // lua: _战斗音乐:停止()
                 battleMusicBuf.clear();
                 battleMusicStoleChannel = false;
-                PlayMapMusic(MapIdFromPath(currentMapFile));   // lua: _背景音乐:恢复()
+                PlayMapMusic(CurrentMapId());   // lua: _背景音乐:恢复()
                 Log("[MUSIC] 退出战斗：停战斗音乐，地图音乐按当前图重播\n");
             } else {
                 bgm::resume();                             // lua: _背景音乐:恢复()
@@ -5823,10 +5866,16 @@ std::function<void()> openDivineFn;
         //   · lua 的 jump.y 从地图底边往上数，本工程世界坐标从顶部数 → tileY = 格高 - y
         //   · 只放「踩点型」：NPC 型要靠对话触发，走 NPC 菜单/NpcMenuAction 那条链路
         auto ReloadDtsjz = [&](const std::string& mapFile) {
-            const int mapId = MapIdFromPath(mapFile);
+            // 当前图用逻辑号（11074 服装店 vs 1074 长寿村服装店共用 scene/1074.map），
+            // 只有切到别的文件（调用方传非当前文件）时才从文件名反推。
+            const int mapId = (mapFile == currentMapFile)
+                ? CurrentMapId()
+                : NormalizeLogicMapId(MapIdFromPath(mapFile));
             const int tileH = map ? (map->height / 20) : 0;
             dtsjz.circles.clear();
             jumpEditSelIdx = -1;
+            jumpDragActive = false;
+            jumpDragMoved = false;
             dtsjz.name = MapNameTable::NameOf(mapId);
 
             int npcSkip = 0;
@@ -6532,9 +6581,9 @@ std::function<void()> openDivineFn;
             // ---- 夜明珠：仅龙宫可用（lua 道具\夜明珠.lua）----
             if (sl[slot].name == "夜明珠")
             {
-                const std::string mn = MapNameTable::NameOf(MapIdFromPath(currentMapFile));
+                const std::string mn = MapNameTable::NameOf(CurrentMapId());
                 Log("[YEMINGZHU] 当前地图 %d 名称=%s\n",
-                    MapIdFromPath(currentMapFile), mn.c_str());
+                    CurrentMapId(), mn.c_str());
                 if (mn != "龙宫" && mn != "水晶宫")
                 {
                     bagWindow.ShowToast("#Y无法使用");
@@ -6605,7 +6654,7 @@ std::function<void()> openDivineFn;
             // ---- 镇妖镜 / 锄头：按 lua 的地图与任务前置给出提示，不改动无关状态 ----
             if (sl[slot].name == "镇妖镜")
             {
-                const std::string mn = MapNameTable::NameOf(MapIdFromPath(currentMapFile));
+                const std::string mn = MapNameTable::NameOf(CurrentMapId());
                 if (mn != "大雁塔一层")
                 {
                     bagWindow.ShowToast("#Y这里没有妖魔，无法使用镇妖镜");
@@ -6664,7 +6713,7 @@ std::function<void()> openDivineFn;
             }
             if (sl[slot].name == "锄头")
             {
-                const std::string mn = MapNameTable::NameOf(MapIdFromPath(currentMapFile));
+                const std::string mn = MapNameTable::NameOf(CurrentMapId());
                 const bool inGang = mn.find("帮派") != std::string::npos || mn == "长安";
                 if (!inGang)
                 {
@@ -7156,7 +7205,7 @@ std::function<void()> openDivineFn;
                     d.Set("次数", LuaValue::Num(99));
                 LuaValue& coords = d["坐标"];
                 const int cnt = coords.arr ? (int)coords.arr->size() : 0;
-                const int curMapId = MapIdFromPath(currentMapFile);
+                const int curMapId = CurrentMapId();
                 const int tileH   = map ? (map->height / 20) : 0;
                 const int curGx   = (int)(heroWorldX / 20.0f);
                 const int curGy   = tileH - (int)(heroWorldY / 20.0f);
@@ -7242,8 +7291,8 @@ std::function<void()> openDivineFn;
                 if (flightFlag.advanced && hasPoint)
                 {
                     const std::string mapName =
-                        MapNameTable::NameOf(MapIdFromPath(currentMapFile));
-                    const int mapId = MapIdFromPath(currentMapFile);
+                        MapNameTable::NameOf(CurrentMapId());
+                    const int mapId = CurrentMapId();
                     if (mapId == 1218 || mapId == 1219 || mapId == 1226 ||
                         mapName.find("帮派") != std::string::npos)
                     {
@@ -7255,7 +7304,7 @@ std::function<void()> openDivineFn;
 
                 if (!hasPoint)
                 {
-                    const int mapId  = MapIdFromPath(currentMapFile);
+                    const int mapId  = CurrentMapId();
                     const std::string mapName = MapNameTable::NameOf(mapId);
                     if (mapName.find("帮派") != std::string::npos)
                     {
@@ -9883,7 +9932,7 @@ std::function<void()> openDivineFn;
         };
 
         auto ToggleMiniMap = [&]() {
-            const int id = MapIdFromPath(currentMapFile);
+            const int id = CurrentMapId();
             const int mw = map ? map->width : 600;
             const int mh = map ? map->height : 400;
             // 坐标口径：工程世界坐标的 y 是"从地图顶部往下数"的像素（和缩略图同一方向），
@@ -9897,13 +9946,13 @@ std::function<void()> openDivineFn;
         };
 
         auto ToggleMapThumb = [&]() {
-            const int id = MapIdFromPath(currentMapFile);
+            const int id = CurrentMapId();
             mapThumbWindow.Toggle(id, MapNameTable::NameOf(id), SCREEN_W, SCREEN_H);
             if (mapThumbWindow.IsOpen()) uiManager.BringToFront(&mapThumbWindow);
         };
 
         auto ToggleWorldMap = [&]() {
-            const int id = MapIdFromPath(currentMapFile);
+            const int id = CurrentMapId();
             worldMapWindow.Toggle(SCREEN_W, SCREEN_H, id, MapNameTable::NameOf(id));
             if (worldMapWindow.IsOpen()) uiManager.BringToFront(&worldMapWindow);
         };
@@ -9921,7 +9970,7 @@ std::function<void()> openDivineFn;
         // 小地图点地图区域 → 同图：在小地图窗口里生成路径（参照 lua 界面_小地图.lua 地图区域:左键弹起）；
         //   跨图（世界地图点城市预览的别的图）沿用原来的自动传送
         miniMapWindow.OnNavigate = [&](int mapId, int gx, int gy) {
-            const int curMap = MapIdFromPath(currentMapFile);
+            const int curMap = CurrentMapId();
             if (curMap == mapId && map) {
                 const int rows = std::max(1, map->height / 20);
                 float px = (float)(gx * 20);
@@ -10360,10 +10409,14 @@ std::function<void()> openDivineFn;
             outPy = bestY * 20 + 10;
             return true;
         };
-        auto doSwitchMap = [&](const char* nextMap, int warpX = -1, int warpY = -1) -> bool {
+        auto doSwitchMap = [&](const char* nextMap, int warpX = -1, int warpY = -1,
+                               int logicMapId = 0) -> bool {
             if (!map || !nextMap) return false;
-            if (currentMapFile == nextMap) {
-                Log("[TRANSFER] 已在目标地图 %s，无需切换\n", nextMap);
+            // 目标逻辑号：优先用调用方传入的跳转目标（11074），否则从文件短号反推（1074）
+            const int targetLogicId = NormalizeLogicMapId(
+                logicMapId > 0 ? logicMapId : MapIdFromPath(nextMap));
+            if (currentMapFile == nextMap && targetLogicId == CurrentMapId()) {
+                Log("[TRANSFER] 已在目标地图 %d (%s)，无需切换\n", targetLogicId, nextMap);
                 return false;
             }
             if (!MapFileExists(nextMap)) {
@@ -10413,6 +10466,8 @@ std::function<void()> openDivineFn;
             );
             if (SwitchMap(renderer, nextMap, map, viewX, viewY)) {
                 currentMapFile = nextMap;
+                currentMapId   = targetLogicId;
+                npcCtx.curMapId = currentMapId;
                 // 换图重建地图特效（lua：销毁旧 Canvas → 新 Canvas:ctor 里 MapAnim.new(canvas, mapid)）
                 // 「场景特效」关闭时不加载，保持两层为空
                 ReloadSceneFxForCurrentMap();
@@ -10439,9 +10494,11 @@ std::function<void()> openDivineFn;
                 }
                 // 换图后按新图号重建 NPC（lua 的做法：__沙盒 按 mid 过滤 npc.lua 后 地图:加载NPC(list)）
                 {
-                    int newMapId = MapIdFromPath(currentMapFile);
+                    int newMapId = CurrentMapId();
                     npcList = Anim::CreateNpcsForMap(newMapId, map->height / 20);
                     npcEditSelIdx = -1;      // 换图后旧地图的 NPC 选中状态作废
+                    npcDragActive = false;
+                    npcDragMoved = false;
                     mapBubble.Clear();          // 换图：旧图 NPC 的气泡全部作废（英雄的也清，等价于"人走了"）
                     simPlayer = nullptr;
                     for (auto& npc : npcList)
@@ -10486,7 +10543,7 @@ std::function<void()> openDivineFn;
                 simCircleInside = -1;
                 simCooldownUntil = 0;
                 ScatterPlayers(npcCtx);                     // 其余模拟玩家撒到新图各处
-                SpawnFreeTeam(MapIdFromPath(currentMapFile));  // 1208：再刷一支 5 人自走队伍
+                SpawnFreeTeam(CurrentMapId());  // 1208：再刷一支 5 人自走队伍
                 dotTransition.Init(renderer,oldMapTexture,SCREEN_W,SCREEN_H);//特效
                 float newCamX = heroWorldX - SCREEN_W / 2.0f;
                 float newCamY = heroWorldY - SCREEN_H / 2.0f;
@@ -10648,7 +10705,7 @@ std::function<void()> openDivineFn;
 
             const std::string myName = (hasUiRole && uiRole.HasData()) ? uiRole.DBStr("名称")
                                                                       : std::string("玩家");
-            const int myMapId = MapIdFromPath(currentMapFile);
+            const int myMapId = CurrentMapId();
 
             // ---- 上报自己（同机共享内存，逐帧同步，上传/拉取 8ms 门限≈每帧一次）----
             //   多开跟随时远端的输入延迟直接决定队友落后距离：原来 20Hz 上传 + 20Hz 拉取
@@ -11644,7 +11701,7 @@ std::function<void()> openDivineFn;
             SetLauncherTabColor(2);
             // 战斗背景/战斗音乐：lua 战场层:加载 里每场战斗重新取一次
             //   （辅助/战斗_背景.lua 按 __map.背景 重建；声音.lua 进入战斗 换 battle 曲并暂停地图曲）
-            BuildBattleBg(MapIdFromPath(currentMapFile));
+            BuildBattleBg(CurrentMapId());
             PlayBattleMusic();
             battleLoad = BattleLoadState::Loading;
             // 跨战斗保留自动状态（lua 角色/战斗.lua:262、288）：
@@ -11739,7 +11796,7 @@ std::function<void()> openDivineFn;
                     // lua war\野怪.lua:293 战斗初始化（非组队）：n = math.random(2,3)，
                     // 每只随机取该图一条 _野怪 模板，再按类型参数定 头领/宝宝
                     wildPicks.clear();
-                    const int mapId = MapIdFromPath(currentMapFile);
+                    const int mapId = CurrentMapId();
                     const int n = WildEncounter::TeamSize(wildRng);
                     for (int i = 0; i < n; ++i) {
                         WildEncounter::WildPick p = WildEncounter::PickOne(mapId, wildRng);
@@ -12803,7 +12860,7 @@ std::function<void()> openDivineFn;
                 constexpr float TILE_H = 20.0f;
                 int tileX = (int)(heroWorldX / TILE_W);
                 int tileY = (int)(heroWorldY / TILE_H);
-                const int mapId = MapIdFromPath(currentMapFile);
+                const int mapId = CurrentMapId();
                 gameUI.infoBar.SetWorld(mapId, MapNameTable::NameOf(mapId),
                                         tileX, (int)(map->height / 20) - tileY);
                 // 小地图窗口开着时：主角点实时跟随；停步后路径红点/抵达标记隐藏（同 lua 是否移动）
@@ -13046,7 +13103,7 @@ std::function<void()> openDivineFn;
                 if (!storyAmbDone && uiRole.HasData())
                 {
                     std::string s, pop;
-                    const int ambMap = MapIdFromPath(currentMapFile);
+                    const int ambMap = CurrentMapId();
                     if (StoryQuest::TryStepAmbush(uiRole, ambMap, &s, &pop))
                     {
                         storyAmbDone = true;
@@ -14061,7 +14118,8 @@ std::function<void()> openDivineFn;
                 // lua 的 玩家:切换地图(id,x,y)：x/y 都是「格」，且 y 从地图底边算
                 int gx = npcMenuXfer.px;
                 int gy = npcMenuXfer.py;
-                if (nextPath == currentMapFile)
+                const int xferLogicId = NormalizeLogicMapId(npcMenuXfer.mapId);
+                if (nextPath == currentMapFile && xferLogicId == CurrentMapId())
                 {
                     // 同图就是走过去（lua 的 切换地图 到本图也是直接落点）
                     int tileH = map->height / 20;
@@ -14088,7 +14146,7 @@ std::function<void()> openDivineFn;
                     }
                     Log("[TRANSFER] 同图落点 -> 格(%d,%d)\n", gx, gy);
                 }
-                else if (doSwitchMap(nextPath.c_str(), gx, gy))
+                else if (doSwitchMap(nextPath.c_str(), gx, gy, npcMenuXfer.mapId))
                 {
                     ChatBox::Get().AddInfo("#Y你来到了新的地方。");
                 }
@@ -14793,14 +14851,144 @@ std::function<void()> openDivineFn;
             while (SDL_PollEvent(&e))
             {
                 inputs::FixEvent(e);   // 安卓：触摸/鼠标坐标先换算回 800x600 画布
-                // GM「动画边框」勾选时开启 NPC 坐标编辑模式（仅地图非战斗态）：
-                //   左键选 NPC（边框变红），WASD 移动，Alt+S 保存到 assets/data/npc_pos.ini
+                // GM 坐标编辑模式（仅地图非战斗态）：
+                //   「动画边框」勾选：左键点选 NPC（边框变红），按住左键拖动到任意位置，Alt+S 保存到 assets/data/npc_pos.ini
+                //   「传送点边框」勾选：左键点选传送圈，按住左键拖动到任意位置，Alt+S 写回 MapJumpData.inc 原文件
+                //   「地图特效调试」勾选：左键点选装饰特效，按住左键拖动到任意位置，Alt+S 写回 scene_ani_*.bin 配置表
                 const bool npcEditMode = !inBattle && gmWindow.Inited() && gmWindow.ShowAnimBorder();
                 const bool jumpEditMode = !inBattle && gmWindow.Inited() && gmWindow.ShowJumpBorder();
-                if (!npcEditMode && npcEditSelIdx >= 0) npcEditSelIdx = -1;
-                if (npcEditSelIdx >= (int)npcList.size()) npcEditSelIdx = -1;
-                if (!jumpEditMode && jumpEditSelIdx >= 0) jumpEditSelIdx = -1;
-                if (jumpEditSelIdx >= (int)dtsjz.circles.size()) jumpEditSelIdx = -1;
+                const bool fxEditMode = !inBattle && gmWindow.Inited() && gmWindow.MapFxDebug();
+                sceneAnims.SetCalib(fxEditMode);
+                if (!fxEditMode && fxDragActive) { fxDragActive = false; fxDragMoved = false; }
+                if (!npcEditMode && npcEditSelIdx >= 0) { npcEditSelIdx = -1; npcDragActive = false; npcDragMoved = false; }
+                if (npcEditSelIdx >= (int)npcList.size()) { npcEditSelIdx = -1; npcDragActive = false; npcDragMoved = false; }
+                if (!jumpEditMode && jumpEditSelIdx >= 0) { jumpEditSelIdx = -1; jumpDragActive = false; jumpDragMoved = false; }
+                if (jumpEditSelIdx >= (int)dtsjz.circles.size()) { jumpEditSelIdx = -1; jumpDragActive = false; jumpDragMoved = false; }
+                // GM「动画边框」编辑：按住选中的 NPC 拖动 —— 鼠标移动跟手，松手吸附到最近整格
+                //   （配置表存的是整格坐标；放在事件循环最前面，鼠标划过 GM 面板/聊天栏时拖动也不会被吃掉）
+                if (npcDragActive && !npcEditMode) { npcDragActive = false; npcDragMoved = false; }
+                if (npcDragActive && npcEditSelIdx >= 0 && npcEditSelIdx < (int)npcList.size() && map)
+                {
+                    NpcInfo& dragNpc = npcList[npcEditSelIdx];
+                    if (e.type == SDL_MOUSEMOTION)
+                    {
+                        float mux = (float)e.motion.x, muy = (float)e.motion.y;
+                        GT::UnmapPoint(mux, muy, mux, muy);
+                        const int tileW = map->width / 20;
+                        const int tileH = map->height / 20;
+                        float ntx = (camX + mux) / 20.0f + npcDragOffX;
+                        float nty = (camY + muy) / 20.0f + npcDragOffY;
+                        ntx = std::max(0.0f, std::min(ntx, (float)std::max(0, tileW - 1)));
+                        nty = std::max(0.0f, std::min(nty, (float)std::max(0, tileH - 1)));
+                        if (ntx != dragNpc.worldX || nty != dragNpc.worldY)
+                        {
+                            SetNpcEditPos(dragNpc, ntx, nty);
+                            npcDragMoved = true;
+                        }
+                        continue;   // 拖动期间移动事件不再往下传（避免触发悬停 / 其它鼠标逻辑）
+                    }
+                    if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT)
+                    {
+                        npcDragActive = false;
+                        if (npcDragMoved)
+                        {
+                            const int tileW = map->width / 20;
+                            const int tileH = map->height / 20;
+                            const int nxI = std::max(0, std::min((int)std::lround(dragNpc.worldX), std::max(0, tileW - 1)));
+                            const int nyI = std::max(0, std::min((int)std::lround(dragNpc.worldY), std::max(0, tileH - 1)));
+                            SetNpcEditPos(dragNpc, (float)nxI, (float)nyI);   // 吸附整格：看到的位置 = Alt+S 保存的位置
+                            Log("[NPCEDIT] 拖动 %s -> 配置 x=%d y=%d（屏幕格 %d,%d），Alt+S 保存\n",
+                                dragNpc.name.c_str(), nxI, tileH - nyI, nxI, nyI);
+                        }
+                        npcDragMoved = false;
+                        continue;
+                    }
+                }
+                // GM「传送点边框」编辑：按住选中的传送点拖动 —— 与 NPC 拖动同一套鼠标逻辑
+                //   （tileX/tileY 是整格，移动时按最近格吸附；落点夹在 [0, 格宽-1]/[0, 格高-1]，与渲染/保存口径一致）
+                if (jumpDragActive && jumpEditMode && map &&
+                    jumpEditSelIdx >= 0 && jumpEditSelIdx < (int)dtsjz.circles.size() &&
+                    dtsjz.circles[jumpEditSelIdx].sourceIndex >= 0)
+                {
+                    DtsjzCircle& dragCir = dtsjz.circles[jumpEditSelIdx];
+                    if (e.type == SDL_MOUSEMOTION)
+                    {
+                        float mux = (float)e.motion.x, muy = (float)e.motion.y;
+                        GT::UnmapPoint(mux, muy, mux, muy);
+                        const int tileW = map->width / 20;
+                        const int tileH = map->height / 20;
+                        const float ntx = (camX + mux) / 20.0f + jumpDragOffX;
+                        const float nty = (camY + muy) / 20.0f + jumpDragOffY;
+                        const int nxI = std::max(0, std::min((int)std::lround(ntx), std::max(0, tileW - 1)));
+                        const int nyI = std::max(0, std::min((int)std::lround(nty), std::max(0, tileH - 1)));
+                        if (nxI != dragCir.tileX || nyI != dragCir.tileY)
+                        {
+                            dragCir.tileX = nxI;
+                            dragCir.tileY = nyI;
+                            jumpDragMoved = true;
+                        }
+                        continue;   // 拖动期间移动事件不再往下传（避免触发悬停 / 其它鼠标逻辑）
+                    }
+                    if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT)
+                    {
+                        jumpDragActive = false;
+                        if (jumpDragMoved)
+                        {
+                            const int tileH = map->height / 20;
+                            Log("[JUMPEDIT] 拖动 行%d -> 配置 gx=%d gy=%d（屏幕格 %d,%d），Alt+S 写回原文件\n",
+                                dragCir.sourceIndex, dragCir.tileX, tileH - dragCir.tileY,
+                                dragCir.tileX, dragCir.tileY);
+                        }
+                        jumpDragMoved = false;
+                        continue;
+                    }
+                }
+                if (jumpDragActive && (!jumpEditMode || map == nullptr || jumpEditSelIdx < 0 ||
+                                       jumpEditSelIdx >= (int)dtsjz.circles.size() ||
+                                       dtsjz.circles[jumpEditSelIdx].sourceIndex < 0))
+                {
+                    jumpDragActive = false;
+                    jumpDragMoved = false;
+                }
+                // GM「地图特效调试」编辑：按住选中的装饰特效拖动 —— 与动画/传送点边框同一套鼠标逻辑
+                //   （像素坐标跟手移动，落点夹在 [0, 图宽-1]/[0, 图高-1]；Alt+S 写回 scene_ani_*.bin 配置表）
+                if (fxDragActive && fxEditMode && map && sceneAnims.Selected())
+                {
+                    if (e.type == SDL_MOUSEMOTION)
+                    {
+                        float mux = (float)e.motion.x, muy = (float)e.motion.y;
+                        GT::UnmapPoint(mux, muy, mux, muy);
+                        const int nx = std::max(0, std::min((int)std::lround(camX + mux + fxDragOffX),
+                                                            std::max(0, map->width - 1)));
+                        const int ny = std::max(0, std::min((int)std::lround(camY + muy + fxDragOffY),
+                                                            std::max(0, map->height - 1)));
+                        const SceneAni::Instance* cur = sceneAnims.Selected();
+                        if (cur && (cur->x != nx || cur->y != ny))
+                        {
+                            sceneAnims.MoveSelectedTo(nx, ny);
+                            fxDragMoved = true;
+                        }
+                        continue;   // 拖动期间移动事件不再往下传（避免触发悬停 / 其它鼠标逻辑）
+                    }
+                    if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT)
+                    {
+                        fxDragActive = false;
+                        if (fxDragMoved)
+                        {
+                            const SceneAni::Instance* cur = sceneAnims.Selected();
+                            if (cur)
+                                Log("[SCENEANI-CAL] 拖动 no=%d -> 配置 x=%d y=%d %s，Alt+S 保存到配置表\n",
+                                    cur->no, cur->x, cur->y, cur->logic.c_str());
+                        }
+                        fxDragMoved = false;
+                        continue;
+                    }
+                }
+                if (fxDragActive && (!fxEditMode || map == nullptr || !sceneAnims.Selected()))
+                {
+                    fxDragActive = false;
+                    fxDragMoved = false;
+                }
 #if defined(GDXY2_IOS)
                 // 诊断：坐标空间必须和布局一致（window/drawable 都要等于 SCREEN_W/H，
                 //   否则右下角按钮、登录页/建角页的输入框就会"看得见点不到"）
@@ -14948,29 +15136,6 @@ std::function<void()> openDivineFn;
                 // 但窗口层（界面_*.lua 那批窗）是画在面板上面的，鼠标压在窗上时不能让面板吞事件：
                 // ChatBox::HandleEvent 对 panel_ 内任意点击都 return true，800x600 下表情窗/道具窗
                 // 左下那块（第 1 列 8~10 行）会被面板吃掉 → 表现为"有些表情点不进去"。
-                // ---- 装饰特效微调（只有一个开关：F1）----
-                //   F1 开/关；开着时鼠标左键点哪条选哪条；方向键 ±1；Shift+方向键 ±10；\ 落表
-                //   必须排在聊天面板 / 窗口快捷键之前，否则按键会被它们先吞掉
-                if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_F1 && e.key.repeat == 0) {
-                    sceneAnims.ToggleCalib();
-                    continue;
-                }
-                if (sceneAnims.Calib() && e.type == SDL_KEYDOWN) {
-                    int cdx = 0, cdy = 0;
-                    const int cstep = (e.key.keysym.mod & KMOD_SHIFT) ? 10 : 1;
-                    const SDL_Keycode ck = e.key.keysym.sym;
-                    if (ck == SDLK_LEFT)  cdx = -cstep;
-                    if (ck == SDLK_RIGHT) cdx = +cstep;
-                    if (ck == SDLK_UP)    cdy = -cstep;
-                    if (ck == SDLK_DOWN)  cdy = +cstep;
-                    if (cdx || cdy) { sceneAnims.Nudge(cdx, cdy); continue; }
-                    if (ck == SDLK_BACKSLASH) { sceneAnims.DumpCalib(); continue; }
-                }
-                // 微调模式下左键只用来选特效，不落到地图（避免误点走路/点NPC）
-                if (sceneAnims.Calib() && e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
-                    sceneAnims.PickAt(e.button.x, e.button.y);
-                    continue;
-                }
                 // ---- 左下角频道按钮（lua 聊天栏.lua 频道按钮 + 频道控件）----
                 //   必须排在 ChatBox 之前：弹出列表往上伸进聊天面板区域，
                 //   否则列表行会被面板先吃掉，点不到
@@ -15020,10 +15185,10 @@ std::function<void()> openDivineFn;
                         std::string saveErr;
                         if (cc.sourceIndex >= 0 &&
                             MapJumpTable::SaveSourcePositionInInc(
-                                cc.sourceIndex, MapIdFromPath(currentMapFile), gx, gy, &saveErr))
+                                cc.sourceIndex, CurrentMapId(), gx, gy, &saveErr))
                         {
                             Log("[JUMPEDIT] 已写回 MapJumpData.inc：行%d 图%d -> gx=%d gy=%d（底边起算）\n",
-                                cc.sourceIndex, MapIdFromPath(currentMapFile), gx, gy);
+                                cc.sourceIndex, CurrentMapId(), gx, gy);
                             ChatBox::Get().AddInfo("#Y已保存传送点坐标到 MapJumpData.inc：行" +
                                 std::to_string(cc.sourceIndex) + " (#G" + std::to_string(gx) +
                                 "#Y,#G" + std::to_string(gy) + "#Y)");
@@ -15064,6 +15229,28 @@ std::function<void()> openDivineFn;
                         else
                         {
                             Log("[NPCEDIT] %s 不是地图配置表中的固定 NPC，无法保存\n", en.name.c_str());
+                        }
+                        continue;
+                    }
+                    // GM 地图特效调试：选中装饰特效后 Alt+S 写回 scene_ani_*.bin 配置表
+                    if (e.key.keysym.sym == SDLK_s && fxEditMode && sceneAnims.Selected())
+                    {
+                        const SceneAni::Instance* cur = sceneAnims.Selected();
+                        std::string saveErr;
+                        if (sceneAnims.SaveCalib(&saveErr))
+                        {
+                            Log("[SCENEANI-CAL] 已保存 地图%d no=%d -> x=%d y=%d（%s）\n",
+                                MapIdFromPath(currentMapFile), cur ? cur->no : -1,
+                                cur ? cur->x : -1, cur ? cur->y : -1, sceneAnims.DataFile().c_str());
+                            ChatBox::Get().AddInfo("#Y已保存装饰特效坐标到 " + sceneAnims.DataFile() +
+                                "（#G" + std::to_string(cur ? cur->x : -1) + "#Y,#G" +
+                                std::to_string(cur ? cur->y : -1) + "#Y）");
+                        }
+                        else
+                        {
+                            if (saveErr.empty()) saveErr = "没有选中装饰特效";
+                            Log("[SCENEANI-CAL] 保存失败：%s\n", saveErr.c_str());
+                            ChatBox::Get().AddInfo("#R保存装饰特效坐标失败：" + saveErr);
                         }
                         continue;
                     }
@@ -15499,7 +15686,8 @@ std::function<void()> openDivineFn;
                         Log("[MASK] 地图遮罩 = %s\n", g_showMaskOverlay ? "ON" : "OFF");
                     }
                 }
-                // ── 装饰特效微调（; 开关，见下方按键表）
+                // F12 GM 面板「地图特效调试」复选框控制「地图特效边框」；
+                //   装饰特效的拖动编辑在事件循环顶部统一处理（与动画边框/传送点边框同一套逻辑）
                 bool uiConsumed = false;
                 // 模态窗优先：输入窗口 / 确认购买开着时，其它窗口/地图都不许响应
                 if (inputWindow.IsOpen())
@@ -15523,67 +15711,6 @@ std::function<void()> openDivineFn;
                 const bool isClickEvt = (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP);
                 if (!targetUIHidden && !(uiConsumed && isClickEvt))
                     uiConsumed |= gameUI.HandleEvent(e);
-                // GM 编辑模式：WASD 移动选中的传送点或 NPC（Shift = 5 格）
-                if (!uiConsumed && e.type == SDL_KEYDOWN && map &&
-                    ((jumpEditMode && jumpEditSelIdx >= 0 && jumpEditSelIdx < (int)dtsjz.circles.size()) ||
-                     (npcEditMode && npcEditSelIdx >= 0 && npcEditSelIdx < (int)npcList.size())))
-                {
-                    int mdx = 0, mdy = 0;
-                    const SDL_Keycode mk = e.key.keysym.sym;
-                    if (mk == SDLK_w)      mdy = -1;
-                    else if (mk == SDLK_s) mdy = +1;
-                    else if (mk == SDLK_a) mdx = -1;
-                    else if (mk == SDLK_d) mdx = +1;
-                    if (mdx || mdy)
-                    {
-                        const int step = (e.key.keysym.mod & KMOD_SHIFT) ? 5 : 1;
-                        const int tileW = map->width / 20;
-                        const int tileH = map->height / 20;
-                        if (jumpEditMode && jumpEditSelIdx >= 0 && jumpEditSelIdx < (int)dtsjz.circles.size())
-                        {
-                            DtsjzCircle& cc = dtsjz.circles[jumpEditSelIdx];
-                            if (cc.sourceIndex >= 0)
-                            {
-                                const int nx = std::max(0, std::min(cc.tileX + mdx * step, std::max(0, tileW - 1)));
-                                const int ny = std::max(0, std::min(cc.tileY + mdy * step, std::max(0, tileH - 1)));
-                                if (nx != cc.tileX || ny != cc.tileY)
-                                {
-                                    cc.tileX = nx;
-                                    cc.tileY = ny;
-                                    Log("[JUMPEDIT] 移动 行%d -> 配置 gx=%d gy=%d（屏幕格 %d,%d）\n",
-                                        cc.sourceIndex, nx, tileH - ny, nx, ny);
-                                }
-                            }
-                        }
-                        else if (npcEditMode && npcEditSelIdx >= 0 && npcEditSelIdx < (int)npcList.size())
-                        {
-                            NpcInfo& en = npcList[npcEditSelIdx];
-                            if (en.mapNpcIndex >= 0)
-                            {
-                                float nx = en.worldX + (float)(mdx * step);
-                                float ny = en.worldY + (float)(mdy * step);
-                                nx = std::max(0.0f, std::min(nx, (float)std::max(0, tileW - 1)));
-                                ny = std::max(0.0f, std::min(ny, (float)std::max(0, tileH - 1)));
-                                if (nx != en.worldX || ny != en.worldY)
-                                {
-                                    en.worldX = nx;
-                                    en.worldY = ny;
-                                    en.homeX = en.spawnX = nx * 20.0f;
-                                    en.homeY = en.spawnY = ny * 20.0f;
-                                    en.targetX = nx * 20.0f;
-                                    en.targetY = ny * 20.0f;
-                                    en.walking = false;
-                                    en.path.clear();
-                                    en.pathIdx = 0;
-                                    Log("[NPCEDIT] 移动 %s -> 配置 x=%d y=%d（屏幕格 %.0f,%.0f）\n",
-                                        en.name.c_str(), (int)std::lround(nx),
-                                        tileH - (int)std::lround(ny), nx, ny);
-                                }
-                            }
-                        }
-                        continue;
-                    }
-                }
                 //鼠标点击地图、NPC、角色寻路
                 if (!uiConsumed && e.type == SDL_MOUSEBUTTONDOWN)
                 {
@@ -15603,6 +15730,41 @@ std::function<void()> openDivineFn;
                     if (map) {
                         wx = std::max(0.0f, std::min(wx, (float)map->width));
                         wy = std::max(0.0f, std::min(wy, (float)map->height));
+                    }
+                    // GM 地图特效调试编辑模式：左键点选装饰特效（按住即可拖），右键取消；不再触发走位/对话
+                    if (fxEditMode)
+                    {
+                        if (e.button.button == SDL_BUTTON_LEFT)
+                        {
+                            if (sceneAnims.PickAt(mx, my))
+                            {
+                                const SceneAni::Instance* cur = sceneAnims.Selected();
+                                if (cur)
+                                {
+                                    fxDragActive = true;
+                                    fxDragMoved = false;
+                                    fxDragOffX = (float)cur->x - (camX + ux);
+                                    fxDragOffY = (float)cur->y - (camY + uy);
+                                    Log("[SCENEANI-CAL] 选中 no=%d x=%d y=%d %s，按住鼠标拖动，Alt+S 保存到配置表\n",
+                                        cur->no, cur->x, cur->y, cur->logic.c_str());
+                                }
+                            }
+                            else
+                            {
+                                fxDragActive = false;
+                                fxDragMoved = false;
+                                sceneAnims.ClearSelection();
+                                Log("[EDIT] 取消选中（没点到可编辑的装饰特效）\n");
+                            }
+                        }
+                        else if (e.button.button == SDL_BUTTON_RIGHT)
+                        {
+                            if (sceneAnims.Selected()) Log("[EDIT] 右键取消选中装饰特效\n");
+                            sceneAnims.ClearSelection();
+                            fxDragActive = false;
+                            fxDragMoved = false;
+                        }
+                        continue;
                     }
                     // GM 编辑模式（动画边框 / 传送点边框）：左键点选，点空白取消；不再触发对话/寻路
                     if (npcEditMode || jumpEditMode)
@@ -15663,8 +15825,15 @@ std::function<void()> openDivineFn;
                                 npcEditSelIdx = hitNpc;
                                 jumpEditSelIdx = -1;
                                 const auto& npc = npcList[hitNpc];
+                                // 按住即进入拖动：记下按下点相对脚点的偏移，拖起来不会瞬移到鼠标中心
+                                npcDragActive = true;
+                                npcDragMoved = false;
+                                jumpDragActive = false;
+                                jumpDragMoved = false;
+                                npcDragOffX = npc.worldX - wx / 20.0f;
+                                npcDragOffY = npc.worldY - wy / 20.0f;
                                 Log("[NPCEDIT] 选中 %s（图%d 表行%d）当前配置 x=%d y=%d，"
-                                    "WASD 移动（Shift=5格），Alt+S 保存\n",
+                                    "按住鼠标拖动，Alt+S 保存\n",
                                     npc.name.c_str(), npc.mapNpcMapId, npc.mapNpcIndex,
                                     (int)std::lround(npc.worldX),
                                     map->height / 20 - (int)std::lround(npc.worldY));
@@ -15673,9 +15842,16 @@ std::function<void()> openDivineFn;
                             {
                                 jumpEditSelIdx = hitJump;
                                 npcEditSelIdx = -1;
+                                npcDragActive = false;
+                                npcDragMoved = false;
                                 const auto& cc = dtsjz.circles[hitJump];
+                                // 按住即进入拖动：记下按下点相对传送点格心的偏移，拖起来不会瞬移到鼠标中心
+                                jumpDragActive = true;
+                                jumpDragMoved = false;
+                                jumpDragOffX = (float)cc.tileX - wx / (float)DTSJZ_TILE_W;
+                                jumpDragOffY = (float)cc.tileY - wy / (float)DTSJZ_TILE_H;
                                 Log("[JUMPEDIT] 选中 行%d 当前配置 gx=%d gy=%d（屏幕格 %d,%d），"
-                                    "WASD 移动（Shift=5格），Alt+S 写回原文件\n",
+                                    "按住鼠标拖动，Alt+S 写回原文件\n",
                                     cc.sourceIndex, cc.tileX, map->height / 20 - cc.tileY,
                                     cc.tileX, cc.tileY);
                             }
@@ -15683,6 +15859,10 @@ std::function<void()> openDivineFn;
                             {
                                 npcEditSelIdx = -1;
                                 jumpEditSelIdx = -1;
+                                npcDragActive = false;
+                                npcDragMoved = false;
+                                jumpDragActive = false;
+                                jumpDragMoved = false;
                                 Log("[EDIT] 取消选中（没点到可编辑的 NPC 或传送点）\n");
                             }
                             continue;
@@ -15692,6 +15872,10 @@ std::function<void()> openDivineFn;
                             if (npcEditSelIdx >= 0 || jumpEditSelIdx >= 0) Log("[EDIT] 右键取消选中\n");
                             npcEditSelIdx = -1;
                             jumpEditSelIdx = -1;
+                            npcDragActive = false;
+                            npcDragMoved = false;
+                            jumpDragActive = false;
+                            jumpDragMoved = false;
                             continue;
                         }
                     }
@@ -16489,7 +16673,7 @@ std::function<void()> openDivineFn;
                                                    "快去看看吧。#r也可以点#G#m({东海渔村,80,56})[江湖郎中]#m#n。";
                                     Log("[NPC] 点击 npc=%s 脚本=%s 头像=%d 台词命中=%d\n",
                                         npc.name.c_str(), npc.script.c_str(), npc.avatarId, talk ? 1 : 0);
-                                    const int qMapId = MapIdFromPath(currentMapFile);
+                                    const int qMapId = CurrentMapId();
                                     std::string qAppend, qChat, qPopup;
                                     NewbieQuest::TransferReq qXfer;
                                     const long long qLvBefore =
@@ -16713,20 +16897,11 @@ std::function<void()> openDivineFn;
                         Log("FlyMode = %s\n", flyMode ? "ON(无视障碍)" : "OFF(障碍寻路)");
                         break;
                     }
-                    case SDLK_BACKSLASH:  {   // \ ：装饰特效微调模式下把当前坐标落表
-                        if (sceneAnims.Calib()) sceneAnims.DumpCalib();
-                        break;
-                    }
-                    // ── 装饰特效微调：唯一开关是 F1（在事件链最前面已处理），这里只留方向键兜底 ──
                     case SDLK_ESCAPE: running = false; break;
-                    case SDLK_LEFT:   if (sceneAnims.Calib()) { sceneAnims.Nudge((e.key.keysym.mod & KMOD_SHIFT) ? -10 : -1, 0); break; }
-                                      if (!inBattle) { camX -= KEY_STEP; keyMoved = true; } break;
-                    case SDLK_RIGHT:  if (sceneAnims.Calib()) { sceneAnims.Nudge((e.key.keysym.mod & KMOD_SHIFT) ? 10 : 1, 0); break; }
-                                      if (!inBattle) { camX += KEY_STEP; keyMoved = true; } break;
-                    case SDLK_UP:     if (sceneAnims.Calib()) { sceneAnims.Nudge(0, (e.key.keysym.mod & KMOD_SHIFT) ? -10 : -1); break; }
-                                      if (!inBattle) { camY -= KEY_STEP; keyMoved = true; } break;
-                    case SDLK_DOWN:   if (sceneAnims.Calib()) { sceneAnims.Nudge(0, (e.key.keysym.mod & KMOD_SHIFT) ? 10 : 1); break; }
-                                      if (!inBattle) { camY += KEY_STEP; keyMoved = true; } break;
+                    case SDLK_LEFT:   if (!inBattle) { camX -= KEY_STEP; keyMoved = true; } break;
+                    case SDLK_RIGHT:  if (!inBattle) { camX += KEY_STEP; keyMoved = true; } break;
+                    case SDLK_UP:     if (!inBattle) { camY -= KEY_STEP; keyMoved = true; } break;
+                    case SDLK_DOWN:   if (!inBattle) { camY += KEY_STEP; keyMoved = true; } break;
                     }
                     if (keyMoved && map && !heroStallLocked) {
                         camX = ClampCamAxis(camX, map->width,  SCREEN_W);
@@ -17000,7 +17175,7 @@ std::function<void()> openDivineFn;
                 for (auto& npc : npcList)
                     if (npc.remotePlayer && npc.remoteRoleId == followRemoteRoleId) { tgt = &npc; break; }
 
-                const int myMapId = MapIdFromPath(currentMapFile);
+                const int myMapId = CurrentMapId();
                 if (!tgt)
                 {
                     // 队长在别的图（或刚换图还没同步回来）：
@@ -17018,7 +17193,7 @@ std::function<void()> openDivineFn;
                         if (!nextPath.empty())
                         {
                             const float lx = fp->px, ly = fp->py;
-                            const bool ok = doSwitchMap(nextPath.c_str());
+                            const bool ok = doSwitchMap(nextPath.c_str(), -1, -1, fp->mapId);
                             if (ok && map)
                             {
                                 heroWorldX = std::max(0.0f, std::min(lx, (float)map->width  - 1));
@@ -17074,8 +17249,9 @@ std::function<void()> openDivineFn;
                             // ★ 先取出队长的落点：doSwitchMap 会重建 npcList，tgt 指针随后失效
                             const float leaderPx = tgt->remoteTargetX * 20.0f;
                             const float leaderPy = tgt->remoteTargetY * 20.0f;
+                            const int leaderMapId = tgt->remoteMapId;
                             tgt = nullptr;
-                            const bool ok = doSwitchMap(nextPath.c_str());
+                            const bool ok = doSwitchMap(nextPath.c_str(), -1, -1, leaderMapId);
                             if (ok && map)
                             {
                                 // 落点 = 队长坐标本身（lua 队员与队长同坐标），不再往后错 3 格
@@ -17709,7 +17885,7 @@ std::function<void()> openDivineFn;
             {
                 // ---- 换图：折线作废（新图 npcList 已重建，跟随体会在下面按参战列表重建）----
                 static int partnerLeadMapId = -1;
-                const int curMapId = MapIdFromPath(currentMapFile);
+                const int curMapId = CurrentMapId();
                 if (curMapId != partnerLeadMapId) {
                     partnerLeadMapId = curMapId;
                     heroLeadTrail.Clear();
@@ -18103,7 +18279,7 @@ std::function<void()> openDivineFn;
                         Log("[TRANSFER] 第%d个传送点重合(本图格%d,%d hero=%.0f,%.0f) -> 图%d %s\n",
                             i + 1, cc.tileX, cc.tileY, heroWorldX, heroWorldY, cc.targetMap, nextMap.c_str());
 
-                        if (doSwitchMap(nextMap.c_str(), cc.targetX, cc.targetY))
+                        if (doSwitchMap(nextMap.c_str(), cc.targetX, cc.targetY, cc.targetMap))
                         {
                             // 切图内部已把相机重置到英雄位置，这里同步本帧的视口偏移
                             viewX = (int)round(camX);
@@ -18134,7 +18310,9 @@ std::function<void()> openDivineFn;
                     const DtsjzCircle& cc = dtsjz.circles[i];
                     if (!cc.show) continue;
                     const std::string cand = MapPathById(cc.targetMap);
-                    if (cand.empty() || currentMapFile == cand) continue;   // 目标就是本图/无图文件，踩着也不算换图
+                    if (cand.empty() ||
+                        (currentMapFile == cand && NormalizeLogicMapId(cc.targetMap) == CurrentMapId()))
+                        continue;   // 目标就是本图/无图文件，踩着也不算换图
                     if (InJumpArea(cc, px, py)) { hit = i; break; }
                 }
                 if (hit >= 0 && hit != simCircleInside)
@@ -18146,7 +18324,7 @@ std::function<void()> openDivineFn;
                     const std::string nextMap = MapPathById(tMap);
                     if (nextMap.empty()) { simCircleInside = hit; continue; }
                     Log("[SIM] 模拟玩家踩到第%d个传送点 -> 图%d %s\n", hit + 1, tMap, nextMap.c_str());
-                    if (doSwitchMap(nextMap.c_str(), tX, tY))
+                    if (doSwitchMap(nextMap.c_str(), tX, tY, tMap))
                     {
                         int tx = tX >= 0 ? tX : 10;
                         int ty = tY >= 0 ? tY : 20;
@@ -19776,7 +19954,7 @@ std::function<void()> openDivineFn;
                             int silver = 0, exp = 0, leveled = 0;
                             std::string eggNote;      // 元气蛋 血气 +1 / 孵化
                             std::vector<std::string> gains;   // lua 逐条 提示窗口
-                            const int wMapId = MapIdFromPath(currentMapFile);
+                            const int wMapId = CurrentMapId();
                             WildEncounter::SettleWin(roleId, wMapId, &silver, &exp, &leveled,
                                                      &eggNote, &gains);
                             // lua war\野怪.lua:376 结算只经 添加银子 / 添加任务经验 / 添加物品，
@@ -20442,7 +20620,7 @@ std::function<void()> openDivineFn;
                         // 任务脚本：战斗结束（lua 任务:玩家战斗结束 / 任务:战斗结束）
                         //   大雁塔(1004) 累计 5 场 → 14→15；索命鬼胜利 → 15→16；抓鬼 → 17→18
                         {
-                            const int qMapId = MapIdFromPath(currentMapFile);
+                            const int qMapId = CurrentMapId();
                             std::string qChat, qPopup;
                             const long long qLvBefore =
                                 (hasUiRole && uiRole.HasData()) ? uiRole.DataNum("等级") : 0;
@@ -20724,7 +20902,7 @@ std::function<void()> openDivineFn;
                 if (nowTick >= nextTaskSpawnAt || g_taskMonRespawn) {
                     nextTaskSpawnAt = nowTick + 60000;
                     g_taskMonRespawn = false;
-                    EnsureTaskMonsters(npcCtx, MapIdFromPath(currentMapFile));
+                    EnsureTaskMonsters(npcCtx, CurrentMapId());
                     // 活动怪 / 地煞星 / 师门弟子同样要补：这些怪被击杀后只置了 visible=false，
                     //   以前只在启动/切图时按「数量」补过，而且隐藏记录也被数进了数量里，
                     //   结果图上只会越来越少。这里每 60 秒：先清掉隐藏记录，再按本图可见数量补满，
@@ -20744,7 +20922,7 @@ std::function<void()> openDivineFn;
             //       慢走 80px/s 要 10~15 秒）后置 encArmed
             //     · 英雄停下来的那一帧，若已 armed 才真正遇敌；然后清零重掷
             if (!inBattle) {
-                const int wMap = MapIdFromPath(currentMapFile);
+                const int wMap = CurrentMapId();
                 if (WildEncounter::CanEncounter(wMap)) {
                     if (isWalking) {
                         const float ddx = heroWorldX - encLastX;
@@ -21407,6 +21585,8 @@ std::function<void()> openDivineFn;
                 // 地图特效调试（白框 + 编号）：由 F12 GM 面板「地图特效调试」复选框控制（原空格键已取消）。
                 //   面板没初始化过时不动，保留 GDXY2_SCENEANI_INDEX 环境变量的初始状态。
                 if (gmWindow.Inited()) sceneAnims.SetIndexOverlay(gmWindow.MapFxDebug());
+                // GM「地图特效调试」编辑模式（与动画边框/传送点边框同一套：鼠标点选+按住拖动，Alt+S 落表）
+                if (gmWindow.Inited()) sceneAnims.SetCalib(!inBattle && gmWindow.MapFxDebug());
             }
 
             // F12 GM 面板底部调试复选框的当前状态（每帧读一次；面板关掉后仍保持）
@@ -21824,8 +22004,8 @@ std::function<void()> openDivineFn;
                     // 远端真人建的是 NpcType::Static（不跑 NPC AI），类型不是 Player，这里必须单独放行，
                     //   否则会掉进下面 nameTexture 分支：16px 烘死的纯色字、无阴影、无称谓。
                     const bool isTeamMember = npc.remotePlayer ||
-                                              ((npc.type == NpcType::Player) &&
-                                               (npc.teamSlot > 0 || npc.freeTeamId > 0 || npc.partnerSlot > 0));
+                                              (npc.type == NpcType::Player) ||
+                                              (npc.teamSlot > 0 || npc.freeTeamId > 0 || npc.partnerSlot > 0);
                     if (isTeamMember) {
                         const SDL_Color nmCol = (npc.partnerSlot > 0) ? HeroNameColor() : npc.nameColor;
                         // 远端真人有称谓：和主角一样 称谓在脚底+10、名字下移到 +30（称谓色 128,192,255 / 阴影 32,48,63）
@@ -21914,9 +22094,7 @@ std::function<void()> openDivineFn;
         RoleInfo role;
         if (roleId > 0 && LoadRole(roleId, role))
         {
-            int mapId=0;
-            std::string name=currentMapFile.substr(currentMapFile.find_last_of("\\/")+1);
-            sscanf(name.c_str(),"%d.map",&mapId);
+            int mapId=CurrentMapId();   // 存逻辑地图号（11074），否则 5 位重复地图读档会变成 1074
             int tileX =(int)(heroWorldX / 20.0f);
             int tileY =(int)(heroWorldY / 20.0f);
             role.data.Set(U("地图"),LuaValue::Num(mapId));
@@ -22740,7 +22918,7 @@ int main(int argc,char* argv[])
         if (rx > 480 || ry > 264) { HERO_SPAWN.tileX = (float)rx / 20.0f; HERO_SPAWN.tileY = (float)ry / 20.0f; }
         else                      { HERO_SPAWN.tileX = (float)rx;        HERO_SPAWN.tileY = (float)ry; }
         std::string p = MapPathById((int)m);
-        if (!p.empty()) g_startMapFile = p;
+        if (!p.empty()) { g_startMapFile = p; g_startMapId = NormalizeLogicMapId((int)m); }
         else            Log("[MAP] 存档地图 %lld 在 lua 资源里不存在，回退默认图 %s\n", m, g_startMapFile.c_str());
     };
     std::vector<RoleBrief> roles0;
@@ -22754,7 +22932,7 @@ int main(int argc,char* argv[])
             if (envMapId > 0)
             {
                 std::string envMap = MapPathById(envMapId);
-                if (!envMap.empty()) { g_startMapFile = envMap; Log("[MAP] GDXY2_MAP 覆盖存档地图 -> %s\n", envMap.c_str()); }
+                if (!envMap.empty()) { g_startMapFile = envMap; g_startMapId = NormalizeLogicMapId(envMapId); Log("[MAP] GDXY2_MAP 覆盖存档地图 -> %s\n", envMap.c_str()); }
             }
         }
         printf("地图=%lld\n",role.DataNum("地图"));
@@ -22819,6 +22997,7 @@ int main(int argc,char* argv[])
         if (bgm::is_playing()) return;
         const std::string path = ResDataPathGbk("music\\if.mp3");
         static std::vector<uint8_t> loginMusicBuf;
+        bgm::stop();                                   // 先停下来释放旧 RWops，再动缓冲区
         loginMusicBuf.clear();
         std::ifstream in(path.c_str(), std::ios::binary);
         if (!in)
@@ -22828,7 +23007,6 @@ int main(int argc,char* argv[])
         }
         loginMusicBuf.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         if (loginMusicBuf.empty()) { Log("[MUSIC] 登录音乐为空 music/if.mp3\n"); return; }
-        bgm::stop();
         if (bgm::play_mp3_from_memory(loginMusicBuf.data(), loginMusicBuf.size()))
             Log("[MUSIC] 登录音乐 music/if.mp3 开始循环播放（%zu 字节）\n", loginMusicBuf.size());
         else
@@ -23031,6 +23209,9 @@ int main(int argc,char* argv[])
     // 旧顺序是 SDL_Quit 之后才 H264_Shutdown，后台线程/网络线程仍在跑，关窗口偶发崩溃。
     H264_Shutdown();
 #endif
+
+    // 先停止音乐/音效流，避免 SDL_Quit 关闭音频子系统时 SDL_mixer 解码线程还在读音频缓冲
+    bgm::stop();
 
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);

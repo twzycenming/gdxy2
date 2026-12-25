@@ -5,10 +5,16 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <vector>
 
 namespace bgm {
 
 static Mix_Music* g_music = nullptr;
+// 当前 g_music 的 SDL_RWFromConstMem 所引用的压缩音频副本。
+// SDL2_mixer 播放 MP3/OGG 时会在音频回调线程里持续读这块内存；调用方
+// 传进来的临时 vector（mybuf / mapMusicBuf / battleMusicBuf）随时可能释放或重分配，
+// 所以这里必须自己持有一份，直到 Mix_FreeMusic 之后才能释放。
+static std::vector<uint8_t> g_rwBuf;
 
 struct LoopCtx {
     const Uint8* pcm = nullptr;
@@ -173,6 +179,8 @@ void stop()
         Mix_FreeMusic(g_music);
         g_music = nullptr;
     }
+    // 必须等 Mix_FreeMusic 之后才能释放 RWops 引用的压缩数据
+    g_rwBuf.clear();
     if (g_dev)
     {
         SDL_PauseAudioDevice(g_dev, 1);
@@ -217,33 +225,40 @@ bool play_mp3_from_memory(const uint8_t* data,size_t size)
     if (!data || size == 0)
         return false;
 
+    std::lock_guard<std::mutex> lock(g_mtx);
     if (g_music)
     {
         Mix_HaltMusic();
         Mix_FreeMusic(g_music);
         g_music = nullptr;
     }
+    g_rwBuf.clear();
 
-    SDL_RWops* rw = SDL_RWFromConstMem(data, (int)size);
+    // 自己拷贝一份：调用方随后清空/析构原 buffer 不会影响正在流式解码的 RWops
+    g_rwBuf.assign(data, data + size);
+    SDL_RWops* rw = SDL_RWFromConstMem(g_rwBuf.data(), (int)g_rwBuf.size());
     if (!rw)
     {
-        printf("SDL_RWFromConstMem??\n");
+        printf("SDL_RWFromConstMem失败\n");
+        g_rwBuf.clear();
         return false;
     }
 
     g_music = Mix_LoadMUS_RW(rw, 1);
     if (!g_music)
     {
-        printf("Mix_LoadMUS_RW??: %s\n", Mix_GetError());
+        printf("Mix_LoadMUS_RW失败: %s\n", Mix_GetError());
+        g_rwBuf.clear();
         return false;
     }
 
     if (Mix_PlayMusic(g_music, -1) == -1)
     {
-        printf("Mix_PlayMusic??: %s\n", Mix_GetError());
+        printf("Mix_PlayMusic失败: %s\n", Mix_GetError());
 
         Mix_FreeMusic(g_music);
         g_music = nullptr;
+        g_rwBuf.clear();
         return false;
     }
 

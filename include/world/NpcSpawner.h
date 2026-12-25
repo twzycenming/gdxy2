@@ -50,6 +50,7 @@ struct NpcSpawnCtx
     QuestWindow&            questWindow;    // 任务到期撤掉后要刷新任务窗
     QuestNpcReq&            questNpcReq;    // 接任务 NPC 的待办请求（用完即清）
     std::string&            currentMapFile; // 当前地图文件（换算图号用）
+    int                     curMapId = 0;   // 当前逻辑地图号（区分 11074 与 1074 这类共用 .map 的图）
 };
 
 void ScatterPlayers(NpcSpawnCtx& c);

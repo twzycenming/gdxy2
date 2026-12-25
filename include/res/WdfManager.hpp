@@ -44,6 +44,9 @@ public:
     bool ExportByName(const std::string& resPath, const std::string& outRoot);
     // 批量导出某个 wdf 中所有能枚举到名字的 char 资源
     int ExportAllCharResources(const char* wdfName, const std::string& outRoot);
+    // 把任意完整路径 WDF 的全部哈希条目导出为 .tcp；能反查到真实资源路径的按真实路径写出，
+// 反查不到的按 8 位哈希名写出。返回成功数，失败返回 -1。namedCount 返回按真实文件名导出的数量。
+    int ExportAllHashesToTcp(const std::string& wdfPath, const std::string& outDir, std::string* err = nullptr, int* namedCount = nullptr);
 
     // 反查真实名称
     bool IdentifyLocalFile(const char* localPath);

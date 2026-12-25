@@ -21,6 +21,9 @@ std::string MapPathById(int id);
 // 从地图文件路径里取图号（...\scene\1208.map -> 1208）
 int MapIdFromPath(const std::string& p);
 
+// 逻辑地图号归一：5 位重复地图保留完整号，6 位 10xxxx 长号折成后 4 位
+int NormalizeLogicMapId(int id);
+
 // 地图热切换逻辑，保证原子性和内存安全
 bool SwitchMap(SDL_Renderer* renderer, const char* mapFile,
                std::unique_ptr<GDMap>& map, int& viewX, int& viewY);
